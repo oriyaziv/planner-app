@@ -1,8 +1,8 @@
 // Service Worker: שומר את קוד האפליקציה במכשיר, כדי שתעבוד גם בלי אינטרנט.
 // הוא לא נוגע בנתונים (הם ב-IndexedDB) ולא שולח שום דבר לשום מקום.
-const CACHE = 'planner-v0.2.0';
+const CACHE = 'planner-v0.3.0';
 const SHELL = [
-  './', './index.html', './css/app.css', './js/app.js', './js/db.js', './js/logic.js', './js/export.js',
+  './', './index.html', './css/app.css', './js/app.js', './js/db.js', './js/logic.js', './js/export.js', './js/site.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
 ];
 

@@ -168,3 +168,23 @@ body.phone table.entry th, body.phone table.entry td { padding: .25rem .15rem; }
 .welcome ul { margin: .6rem 0 1rem; padding-inline-start: 1.2rem; }
 .welcome ul li { margin: .25rem 0; }
 .welcome-wrap { max-width: 560px; margin: 0 auto 1rem; }
+
+/* צוות ומיפוי ידע */
+.team-search { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin-bottom: .75rem; }
+.team-search input { flex: 1; min-width: 180px; }
+.chip-s { display: inline-block; font-size: .75rem; border: 1px solid var(--border); border-radius: 999px; padding: .05rem .5rem; margin: .1rem; background: var(--card2); }
+.chip-s.pro { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 600; }
+.chips-cell { margin-top: .4rem; }
+.team-card .small { margin-top: .3rem; }
+.team-table-wrap { overflow-x: auto; }
+table.team-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
+table.team-table th, table.team-table td { padding: .45rem .4rem; text-align: start; vertical-align: top; border-bottom: 1px solid var(--border); }
+table.team-table thead th { font-size: .78rem; color: var(--muted); font-weight: 600; }
+table.team-table tbody th { white-space: nowrap; }
+table.team-table .chips-cell { margin: 0; max-width: 420px; }
+.skill-row { border-bottom: 1px solid var(--border); padding: .5rem 0; }
+.skill-row summary { cursor: pointer; min-height: 32px; }
+.chips { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .5rem; }
+.chip { display: inline-flex; align-items: center; gap: .3rem; border: 1px solid var(--border); border-radius: 999px; padding: .25rem .65rem; font-size: .85rem; cursor: pointer; min-height: 36px; }
+.chip:has(input:checked) { background: var(--primary-soft); border-color: var(--primary); }
+.skills .btn.primary { margin-top: .75rem; }

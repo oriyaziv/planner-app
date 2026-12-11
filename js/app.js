@@ -1,8 +1,9 @@
 import * as db from './db.js';
 import * as L from './logic.js';
 import * as X from './export.js';
+import * as SITE from './site.js';
 
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -20,7 +21,7 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
-  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, plans: [],
+  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, skills: [], plans: [], teamQuery: '',
   tab: localStorage.getItem('planner.tab') || 'load',
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
   themePref: localStorage.getItem('planner.theme') || 'auto',
@@ -42,6 +43,8 @@ async function loadAll() {
   const st = await db.get('settings', 'main');
   S.settings = { ...DEFAULT_SETTINGS, ...(st || {}), age_thresholds: { ...DEFAULT_SETTINGS.age_thresholds, ...(st?.age_thresholds || {}) } };
   S.site = (await db.all('site_snapshot'))[0] || null;
+  S.siteIx = S.site?.data ? SITE.indexSite(S.site.data) : null;
+  S.skills = (await db.all('office_skills')).filter(x => !x.deleted);
 }
 
 /* ---------- עזרי ממשק ---------- */
@@ -304,8 +307,9 @@ function moreView() {
   ${exportPanel()}
   <section class="panel">
     <h2>נתונים מהאתר</h2>
-    <button class="btn wide" disabled>⬆ טעינת נתונים מהאתר</button>
-    <p class="muted small">יגיע בשלב 2, אחרי שיתווסף לאתר הכפתור »ייצוא לתכנון«.</p>
+    ${siteSummary()}
+    <button class="btn wide" data-act="open-file">⬆ טעינת נתונים מהאתר</button>
+    <p class="muted small">באתר הנוכחות: הגדרות ← »⬇ ייצוא לתכנון«. שולחים את הקובץ לעצמך ופותחים אותו כאן.</p>
   </section>
   <section class="panel">
     <h2>גיבוי והעברה בין מכשירים</h2>
@@ -323,6 +327,56 @@ function moreView() {
     <h2>על האפליקציה</h2>
     <p class="small">גרסה ${APP_VERSION}. כל הנתונים נשמרים רק במכשיר הזה. ${S.persisted ? '✅ הדפדפן התחייב לא למחוק אותם.' : '⚠️ הדפדפן עדיין לא התחייב לא למחוק את הנתונים. התקנה כאפליקציה (במסך הבית) בדרך כלל פותרת את זה.'}</p>
   </section>`;
+}
+
+function siteSummary() {
+  if (!S.site) return '<p class="small muted">עוד לא נטענו נתונים מהאתר.</p>';
+  const x = SITE.describeSite(S.site.data);
+  return `<p class="small">נטען קובץ מ-<b>${L.dayLabel(x.today)}</b>: ${x.active} עובדים פעילים, ${x.cities} משרדים, ${x.topics} נושאי הדרכה. עבודה עתידית עד ${L.dayLabel(x.to)}.</p>`;
+}
+
+function skillsView() {
+  if (!S.site) return '';
+  const topics = (S.site.data.topics || []).filter(t => t.active);
+  const targets = [...activeOffices().map(o => ({ id: o.id, name: o.name })), { id: 'inquiries', name: 'פניות' }];
+  const sel = id => new Set(S.skills.find(x => x.id === id)?.topic_ids || []);
+  return `
+  <section class="panel skills">
+    <h2>מה צריך לדעת כדי לעבוד על כל משרד</h2>
+    <p class="muted small">מסמנים לכל משרד את נושאי ההדרכה הנדרשים. עובד שעבר הדרכה או שולט בכל הנושאים המסומנים נחשב „יכול לעבוד" על המשרד.</p>
+    ${targets.map(t => { const s = sel(t.id); return `
+      <details class="skill-row" ${s.size ? '' : 'open'}><summary><b>${esc(t.name)}</b> <span class="muted small">${s.size ? [...s].map(id => esc(topics.find(x => x.id === id)?.name ?? '')).join(', ') : 'לא הוגדר'}</span></summary>
+        <div class="chips">${topics.map(tp => `<label class="chip"><input type="checkbox" data-skill="${esc(t.id)}" value="${tp.id}" ${s.has(tp.id) ? 'checked' : ''}>${esc(tp.name)}</label>`).join('')}</div>
+      </details>`; }).join('')}
+    <button class="btn primary" data-act="skills-save">שמירת המיפוי</button>
+  </section>`;
+}
+
+function teamView({ wide = false } = {}) {
+  if (!S.siteIx) return comingSoon('צוות', 2, 'טוענים את קובץ »ייצוא לתכנון« מאתר הנוכחות, ואז רואים כאן לכל עובד מה הוא יודע, באילו משרדים הוא עובד, כמה הוא מוציא ביום ומתי הוא עובד בשבועיים הקרובים.');
+  const q = S.teamQuery.trim();
+  const cards = S.site.data.employees.filter(e => e.active && (!q || e.name.includes(q)))
+    .sort((a, b) => a.name.localeCompare(b.name, 'he', { numeric: true }))
+    .map(e => SITE.employeeCard(S.siteIx, e, S.offices, S.skills));
+  const pct = a => a ? `${Math.round(a.rate * 100)}%` : '—';
+  const outs = c => c.outputs.length ? c.outputs.slice(0, 4).map(o => `${esc(o.name)} <b>${o.avg}</b>`).join(' · ') : '<span class="muted">אין נתוני תפוקה</span>';
+  const knows = c => c.topics.length ? c.topics.map(t => `<span class="chip-s ${t.proficient ? 'pro' : ''}" title="${t.proficient ? 'שולט' : 'עבר הדרכה'}">${esc(t.name)}</span>`).join('') : '<span class="muted small">אין סימונים</span>';
+  const search = `<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
+  if (wide) return `
+    <div class="section-head"><h2>צוות וידע</h2></div>${search}
+    <div class="team-table-wrap"><table class="team-table"><thead><tr><th>עובד</th><th>משרד ★</th><th>יכול לעבוד על</th><th>יודע</th><th>תפוקה ממוצעת ליום</th><th>ימי עבודה ב-14 הימים הקרובים</th><th>אחוז הגעה</th></tr></thead>
+    <tbody>${cards.map(c => `<tr><th>${esc(c.name)}${c.groups.length ? `<div class="muted small">${esc(c.groups.join(', '))}</div>` : ''}</th>
+      <td>${c.defaultOffice ? esc(c.defaultOffice) : '—'}</td><td>${c.canWork.length ? esc(c.canWork.join(', ')) : '<span class="muted">—</span>'}</td>
+      <td class="chips-cell">${knows(c)}</td><td>${outs(c)}</td><td>${c.upcoming.length}</td><td>${pct(c.arrival)}</td></tr>`).join('')}</tbody></table></div>`;
+  return `${search}<div class="cards">${cards.map(c => `
+    <article class="lcard team-card">
+      <div class="lc-head"><h3>${esc(c.name)}</h3>${c.defaultOffice ? `<span class="tag">★ ${esc(c.defaultOffice)}</span>` : ''}</div>
+      ${c.groups.length ? `<div class="muted small">${esc(c.groups.join(', '))}</div>` : ''}
+      <div class="lc-body"><div class="big"><b>${c.upcoming.length}</b><small>ימי עבודה ב-14 יום</small></div><div class="big"><b>${pct(c.arrival)}</b><small>אחוז הגעה</small></div></div>
+      ${c.canWork.length ? `<div class="small">יכול לעבוד על: <b>${esc(c.canWork.join(', '))}</b></div>` : ''}
+      <div class="small">תפוקה ליום: ${outs(c)}</div>
+      <div class="chips-cell">${knows(c)}</div>
+    </article>`).join('')}</div>`;
 }
 
 function settingsView() {
@@ -349,9 +403,10 @@ function settingsView() {
     </div>
     <button class="btn primary" data-act="settings-save">שמירת הגדרות</button>
   </section>
+  ${skillsView()}
   <section class="panel">
     <h2>משרדים</h2>
-    <p class="muted small">כשנתוני האתר ייטענו, המשרדים יותאמו לפי השם.</p>
+    <p class="muted small">${S.site ? 'המשרדים מתעדכנים מנתוני האתר בכל טעינה.' : 'כשנתוני האתר ייטענו, המשרדים יותאמו לפי השם.'}</p>
     <ul class="office-list">${offs.map(o => `
       <li class="${o.active ? '' : 'inactive'}">
         <span>${esc(o.name)}${o.source === 'site' ? ' <span class="tag">מהאתר</span>' : ''}</span>
@@ -387,7 +442,7 @@ function renderPhone(app) {
     return;
   }
   const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'load';
-  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : SOON[tab]();
+  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : tab === 'team' ? teamView() : SOON[tab]();
   app.innerHTML = `
     <header class="phone-top"><h1>תכנון מחלקה</h1><div class="stats">${statusLine()}</div></header>
     <main class="phone-main">${body}</main>
@@ -405,7 +460,7 @@ function renderDesktop(app) {
     <h1>תכנון מחלקה</h1>
     <div class="stats">${statusLine()}</div>
     <div class="btn-row">
-      <button class="btn" disabled title="שלב 2">⬆ טעינה מהאתר</button>
+      <button class="btn" data-act="open-file">⬆ טעינה מהאתר</button>
       <button class="btn" data-act="backup">⬇ גיבוי</button>
       <button class="btn" data-act="restore">⬆ שחזור / מיזוג</button>
       <button class="btn" data-act="export-open">📤 ייצוא למצגת</button>
@@ -434,7 +489,7 @@ function renderDesktop(app) {
     <section class="panel span3">${SOON.plan()}</section>
     <section class="panel">${SOON.forecast()}</section>
     <section class="panel">${comingSoon('הצעת חלוקה', 4, '„הצע חלוקה": בכל יום מקצה עובדים למשרד עם העדיפות הגבוהה ביותר, רק למי שיודע לעבוד עליו, עם הסבר לכל שיבוץ.')}</section>
-    <section class="panel">${SOON.team()}</section>
+    <section class="panel span3 team-panel">${teamView({ wide: true })}</section>
   </main>`;
   bindEntry($('.entry-panel', app));
 }
@@ -535,12 +590,44 @@ function pickFile(accept) {
   });
 }
 
+async function importSite(d, fileName) {
+  const x = SITE.describeSite(d);
+  const sync = SITE.syncOffices(S.offices, d.cities || []);
+  const older = S.site && (S.site.imported_at || '') > (d.generated_at || '');
+  const dlg = openDialog(`
+    <h2>טעינת נתונים מהאתר</h2>
+    <p class="small">${esc(fileName)}</p>
+    <ul class="merge-sum">
+      <li>${x.active} עובדים פעילים (${x.employees} בסך הכול)</li>
+      <li>עבודה מתוכננת מ-${L.dayLabel(x.today)} עד ${L.dayLabel(x.to)}; תפוקה ונוכחות מ-${L.dayLabel(x.from)}</li>
+      <li>${x.cities} משרדים, ${x.topics} נושאי הדרכה${d.computers ? `, ${d.computers} מחשבים` : ''}</li>
+      ${sync.added.length ? `<li class="add">משרדים חדשים: ${esc(sync.added.join(', '))}</li>` : ''}
+    </ul>
+    ${older ? '<p class="banner warn">הקובץ הזה ישן יותר מהנתונים שכבר נטענו.</p>' : ''}
+    <p class="small muted">נתוני האתר הקודמים יוחלפו. העומס, התוכניות וההגדרות שלך לא משתנים.</p>
+    <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-ok]').onclick = async () => {
+    for (const r of await db.all('site_snapshot')) await db.del('site_snapshot', r.id);
+    await db.put('site_snapshot', { id: 'site', imported_at: d.generated_at, data: d });
+    const now = db.nowIso();
+    await db.putMany('offices', sync.records.map(r => ({ ...r, updated_at: now })));
+    if (d.computers && d.computers !== S.settings.computers) await db.put('settings', { ...S.settings, computers: d.computers });
+    await loadAll();
+    S.draft = null;
+    dlg.close();
+    toast(`נטענו ${x.active} עובדים`, 'ok');
+    render();
+  };
+}
+
 async function doRestore() {
   const f = await pickFile('.json,application/json');
   if (!f) return;
   let payload;
-  try { payload = JSON.parse(await f.text()); } catch { return toast('הקובץ לא נקרא — האם זה קובץ גיבוי?', 'err'); }
-  if (payload?.app !== 'department-planner' || !payload.data) return toast('זה לא קובץ גיבוי של אפליקציית התכנון', 'err');
+  try { payload = JSON.parse(await f.text()); } catch { return toast('הקובץ לא נקרא. האם זה הקובץ הנכון?', 'err'); }
+  if (SITE.isSiteExport(payload)) return importSite(payload, f.name);
+  if (payload?.app !== 'department-planner' || !payload.data) return toast('זה לא קובץ של אפליקציית התכנון או של אתר הנוכחות', 'err');
   const local = await db.dumpAll();
   const plan = L.planMerge(local, payload.data, db.STORES);
   const d = L.describeMerge(plan);
@@ -596,7 +683,17 @@ async function onAct(act, el) {
       break;
     }
     case 'backup-share': await doShareBackup(); break;
-    case 'restore': await doRestore(); break;
+    case 'restore': case 'open-file': await doRestore(); break;
+    case 'skills-save': {
+      const root = el.closest('dialog') || document;
+      const by = {};
+      root.querySelectorAll('input[data-skill]').forEach(i => { (by[i.dataset.skill] ||= []); if (i.checked) by[i.dataset.skill].push(Number(i.value)); });
+      await db.putMany('office_skills', Object.entries(by).map(([id, topic_ids]) => ({ id, topic_ids, updated_at: db.nowIso() })));
+      S.skills = await db.all('office_skills');
+      toast('המיפוי נשמר', 'ok');
+      if (!el.closest('dialog')) render();
+      break;
+    }
     case 'settings-open': {
       const dlg = openDialog(`<div class="dlg-scroll">${settingsView()}${historyView()}</div><div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`, { wide: true });
       dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
@@ -659,6 +756,13 @@ function bindGlobal() {
     if (tab) { S.tab = tab.dataset.tab; pref('tab', S.tab); render(); window.scrollTo(0, 0); return; }
     const b = e.target.closest('[data-act]');
     if (b && !b.disabled) onAct(b.dataset.act, b);
+  });
+  document.addEventListener('input', e => {
+    if (e.target.id !== 'team-q') return;
+    S.teamQuery = e.target.value;
+    render();
+    const i = document.getElementById('team-q');
+    if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   });
   let wasDesktop = isDesktop();
   window.addEventListener('resize', () => { const d = isDesktop(); if (d !== wasDesktop) { wasDesktop = d; S.entryOpen = false; render(); } });

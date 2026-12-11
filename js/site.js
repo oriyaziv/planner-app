@@ -1,0 +1,147 @@
+// נתוני אתר הנוכחות (קובץ »ייצוא לתכנון«): בדיקה, התאמת משרדים, וחישובים על העובדים.
+// פונקציות טהורות בלבד.
+import * as L from './logic.js';
+
+export const SITE_APP = 'attendance-planning-export';
+
+export function isSiteExport(x) { return x && x.app === SITE_APP && x.ok !== false && Array.isArray(x.employees); }
+
+/** סיכום להצגה לפני הטעינה. */
+export function describeSite(d) {
+  const act = d.employees.filter(e => e.active);
+  return {
+    generated: d.generated_at, today: d.today, from: d.range?.from, to: d.range?.to,
+    employees: d.employees.length, active: act.length,
+    cities: (d.cities || []).filter(c => c.active).length, topics: (d.topics || []).filter(t => t.active).length,
+    entries: (d.entries || []).length, tasks: (d.tasks || []).length,
+  };
+}
+
+/**
+ * התאמת המשרדים המקומיים לערים מהאתר: לפי site_id, אחרת לפי שם.
+ * משרד מקומי שהותאם שומר על המזהה שלו (כדי שצילומי העומס יישארו מחוברים).
+ * מחזיר את הרשומות לשמירה ואת השמות החדשים.
+ */
+export function syncOffices(local, cities) {
+  const out = [], added = [];
+  const byId = new Map(local.filter(o => o.site_id != null).map(o => [o.site_id, o]));
+  const byName = new Map(local.filter(o => !o.deleted).map(o => [o.name.trim(), o]));
+  for (const c of cities) {
+    const o = byId.get(c.id) || byName.get(c.name.trim());
+    if (o) {
+      const upd = { ...o, site_id: c.id, name: c.name.trim(), source: 'site', active: c.active, sort: c.sort ?? o.sort };
+      if (JSON.stringify(upd) !== JSON.stringify(o)) out.push(upd);
+    } else {
+      out.push({ id: 'site-' + c.id, site_id: c.id, name: c.name.trim(), source: 'site', active: c.active, sort: c.sort ?? 100 });
+      added.push(c.name.trim());
+    }
+  }
+  return { records: out, added };
+}
+
+/** אינדקס נוח לחישובים. */
+export function indexSite(d) {
+  const cat = name => (d.categories || []).find(c => c.name.trim() === name)?.id ?? null;
+  const ix = {
+    d, today: d.today,
+    emp: new Map(d.employees.map(e => [e.id, e])),
+    topic: new Map((d.topics || []).map(t => [t.id, t])),
+    city: new Map((d.cities || []).map(c => [c.id, c])),
+    cat: { work: cat('עובד'), off: cat('לא עובד'), can: cat('יכול לעבוד'), cannot: cat('לא יכול לעבוד') },
+    blocked: new Set((d.blocked || []).map(b => b.day)),
+    rollDays: new Set((d.roll_calls || []).map(r => r.day)),
+    entries: new Map(), tasksByDayEmp: new Map(), groupsOf: new Map(), topicsOf: new Map(), citiesOf: new Map(),
+  };
+  for (const [e, day, c, note] of d.entries || []) {
+    if (!ix.entries.has(e)) ix.entries.set(e, new Map());
+    ix.entries.get(e).set(day, { c, note });
+  }
+  for (const [day, e, kind, city, qty, type] of d.tasks || []) {
+    const k = day + '|' + e;
+    if (!ix.tasksByDayEmp.has(k)) ix.tasksByDayEmp.set(k, []);
+    ix.tasksByDayEmp.get(k).push({ day, e, kind, city, qty, type });
+  }
+  for (const g of d.groups || []) for (const e of g.employee_ids) {
+    if (!ix.groupsOf.has(e)) ix.groupsOf.set(e, []);
+    ix.groupsOf.get(e).push(g.name);
+  }
+  for (const t of d.employee_topics || []) {
+    if (!ix.topicsOf.has(t.employee_id)) ix.topicsOf.set(t.employee_id, []);
+    ix.topicsOf.get(t.employee_id).push(t);
+  }
+  for (const c of d.employee_cities || []) {
+    if (!ix.citiesOf.has(c.employee_id)) ix.citiesOf.set(c.employee_id, []);
+    ix.citiesOf.get(c.employee_id).push(c);
+  }
+  return ix;
+}
+
+function addDays(day, n) { const d = L.parseDay(day); d.setDate(d.getDate() + n); return L.todayStr(d); }
+
+/** ימי עבודה מתוכננים (סימון "עובד") מהיום ועד n ימים קדימה. */
+export function upcomingDays(ix, empId, n = 14) {
+  const m = ix.entries.get(empId) || new Map();
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const day = addDays(ix.today, i);
+    if (ix.blocked.has(day)) continue;
+    if (m.get(day)?.c === ix.cat.work) out.push(day);
+  }
+  return out;
+}
+
+/**
+ * תפוקה ממוצעת ליום, רק מימים שבהם זו הייתה העבודה היחידה של העובד (משימה אחת עם כמות).
+ * מחזיר { 'reports|<city_id>': {avg, days}, 'inquiries|all': {...} }.
+ */
+export function outputAverages(ix, empId) {
+  const acc = {};
+  for (const [k, list] of ix.tasksByDayEmp) {
+    if (!k.endsWith('|' + empId)) continue;
+    if (list.length !== 1) continue;
+    const t = list[0];
+    if (t.qty == null || (t.kind !== 'reports' && t.kind !== 'inquiries')) continue;
+    const key = t.kind === 'reports' ? 'reports|' + t.city : 'inquiries|all';
+    (acc[key] ||= { sum: 0, days: 0 });
+    acc[key].sum += t.qty; acc[key].days++;
+  }
+  const out = {};
+  for (const [k, v] of Object.entries(acc)) out[k] = { avg: Math.round(v.sum / v.days * 10) / 10, days: v.days };
+  return out;
+}
+
+/** אחוז הגעה: בימים שבוצעה בהם בדיקת נוכחות, מי שתוכנן "עובד" מול מי שסומן "לא הגיע". */
+export function arrivalRate(ix, empId) {
+  const m = ix.entries.get(empId);
+  if (!m) return null;
+  let came = 0, missed = 0;
+  for (const [day, x] of m) {
+    if (!ix.rollDays.has(day) || day > ix.today) continue;
+    if (x.c === ix.cat.work) came++;
+    else if (x.c === ix.cat.off && (x.note || '').trim() === 'לא הגיע') missed++;
+  }
+  return came + missed ? { rate: came / (came + missed), came, missed } : null;
+}
+
+/** כרטיס עובד מלא לתצוגה. offices: המשרדים המקומיים (לתרגום city_id לשם). skills: מיפוי משרד↔נושא. */
+export function employeeCard(ix, e, offices, skills) {
+  const topics = (ix.topicsOf.get(e.id) || []).map(t => ({ ...t, name: ix.topic.get(t.topic_id)?.name ?? '?' }))
+    .sort((a, b) => Number(b.proficient) - Number(a.proficient) || a.name.localeCompare(b.name, 'he'));
+  const cities = (ix.citiesOf.get(e.id) || []).map(c => ({ ...c, name: ix.city.get(c.city_id)?.name ?? '?' }))
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default));
+  const avgs = outputAverages(ix, e.id);
+  const outputs = Object.entries(avgs).map(([k, v]) => {
+    const [kind, city] = k.split('|');
+    return { kind, name: kind === 'inquiries' ? 'פניות' : (ix.city.get(Number(city))?.name ?? '?'), ...v };
+  }).sort((a, b) => b.days - a.days);
+  const known = new Set(topics.map(t => t.topic_id));
+  const canWork = skills
+    .filter(s => s.topic_ids?.length && s.topic_ids.every(t => known.has(t)))
+    .map(s => s.id === 'inquiries' ? 'פניות' : offices.find(o => o.id === s.id)?.name)
+    .filter(Boolean);
+  return {
+    id: e.id, name: e.name, active: e.active, groups: ix.groupsOf.get(e.id) || [],
+    topics, cities, outputs, upcoming: upcomingDays(ix, e.id), arrival: arrivalRate(ix, e.id), canWork,
+    defaultOffice: cities.find(c => c.is_default)?.name ?? null,
+  };
+}
