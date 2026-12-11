@@ -2,14 +2,16 @@ import * as db from './db.js';
 import * as L from './logic.js';
 import * as X from './export.js';
 import * as SITE from './site.js';
+import * as AB from './autobackup.js';
+import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '0.4.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
   work_days: [0, 1, 2, 3, 4], // א׳–ה׳
   computers: null, // מגיע מקובץ הפתיחה או מנתוני האתר
-  backup_reminder_days: 7,
+  backup_reminder_days: 1,
 };
 const TABS = [
   { id: 'load', label: 'עומס', icon: '📊' },
@@ -21,7 +23,8 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
-  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, skills: [], plans: [], teamQuery: '',
+  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, skills: [], plans: [], intake: [], teamQuery: '',
+  planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
   themePref: localStorage.getItem('planner.theme') || 'auto',
@@ -45,10 +48,12 @@ async function loadAll() {
   S.site = (await db.all('site_snapshot'))[0] || null;
   S.siteIx = S.site?.data ? SITE.indexSite(S.site.data) : null;
   S.skills = (await db.all('office_skills')).filter(x => !x.deleted);
+  S.intake = (await db.all('intake')).filter(x => !x.deleted);
 }
 
 /* ---------- עזרי ממשק ---------- */
 function toast(msg, kind = '') {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
   const t = document.createElement('div');
   t.className = 'toast ' + kind;
   t.textContent = msg;
@@ -98,6 +103,8 @@ function statusLine() {
 }
 
 function backupBanner() {
+  if (S.folderPerm === 'prompt') return `<div class="banner warn">הגיבוי האוטומטי לתיקייה „${esc(S.folder)}" מחכה לאישור שלך (הדפדפן מבקש אישור מחדש מדי פעם).
+    <button class="btn sm" data-act="folder-allow">אישור וגיבוי</button></div>`;
   if (!S.backlog.length) return '';
   const bd = L.daysSince(lastBackup());
   if (bd !== null && bd <= S.settings.backup_reminder_days) return '';
@@ -281,11 +288,8 @@ function comingSoon(title, stage, what) {
   return `<div class="soon"><h2>${title}</h2><span class="stage">שלב ${stage}</span><p>${what}</p></div>`;
 }
 
-const SOON = {
-  plan: () => comingSoon('לוח תכנון', 3, 'עובדים × ימים, ובכל משבצת המשרד. משנים שיבוץ ורואים מיד את השינוי בתחזית. צריך את נתוני האתר (שלב 2).'),
-  forecast: () => comingSoon('תחזית', 3, 'לכל משרד: כמה יטופל בכל שבוע, מתי הוא יתרוקן ומתי ייגמרו הישנים.'),
-  team: () => comingSoon('צוות וידע', 4, 'מה כל עובד יודע, כמה הוא מוציא ביום, ומשרדים שרק עובד אחד יודע לעבוד עליהם.'),
-};
+
+const PUI = makePlanUI({ S, esc, fmt, db, render: () => render(), toast: (m, k) => toast(m, k), shareOrDownload: (...a) => shareOrDownload(...a) });
 
 function exportPanel() {
   const has = S.backlog.some(r => !r.deleted);
@@ -321,11 +325,31 @@ function moreView() {
     </div>
     <p class="small">גיבוי אחרון במכשיר הזה: <b>${lastBackup() ? L.dayLabel(lastBackup().slice(0, 10)) : 'אף פעם'}</b></p>
   </section>
+  ${autoBackupView()}
   ${settingsView()}
   ${historyView()}
   <section class="panel">
     <h2>על האפליקציה</h2>
     <p class="small">גרסה ${APP_VERSION}. כל הנתונים נשמרים רק במכשיר הזה. ${S.persisted ? '✅ הדפדפן התחייב לא למחוק אותם.' : '⚠️ הדפדפן עדיין לא התחייב לא למחוק את הנתונים. התקנה כאפליקציה (במסך הבית) בדרך כלל פותרת את זה.'}</p>
+  </section>`;
+}
+
+function autoBackupView() {
+  const snaps = S.snapshots.filter(x => x.id !== 'before-restore');
+  const before = S.snapshots.find(x => x.id === 'before-restore');
+  const folder = AB.folderSupported() ? `
+    <h3>קובץ יומי לתיקייה במחשב</h3>
+    ${S.folder ? `<p class="small">תיקייה: <b>${esc(S.folder)}</b>. ${S.folderLast ? `נכתב לאחרונה: ${L.dayLabel(S.folderLast.at.slice(0, 10))} (${esc(S.folderLast.name)})` : 'עוד לא נכתב קובץ.'}</p>
+      <div class="btn-row"><button class="btn sm" data-act="folder-now">גיבוי לתיקייה עכשיו</button><button class="btn sm ghost" data-act="folder-choose">החלפת תיקייה</button><button class="btn sm ghost" data-act="folder-forget">הפסקה</button></div>`
+      : `<p class="small muted">בוחרים פעם אחת תיקייה (למשל תיקייה ב-OneDrive או Google Drive במחשב), ובכל יום שפותחים את האפליקציה נשמר בה קובץ גיבוי.</p>
+      <button class="btn" data-act="folder-choose">📁 בחירת תיקייה</button>`}`
+    : `<p class="small muted">בטלפון הדפדפן לא מאפשר לאפליקציה לשמור קבצים לבד. לכן: עותק יומי נשמר בתוך האפליקציה, ותזכורת מופיעה כשלא נעשה גיבוי (${S.settings.backup_reminder_days === 1 ? 'כל יום' : `כל ${S.settings.backup_reminder_days} ימים`}). לחיצה על „✉ שליחה במייל" שולחת את הקובץ לתיבה שלך.</p>`;
+  return `<section class="panel">
+    <h2>גיבוי אוטומטי</h2>
+    <p class="small">בכל יום שפותחים את האפליקציה נשמר עותק בתוך המכשיר (${snaps.length} מתוך 7 שמורים). אפשר לחזור לכל אחד מהם.</p>
+    <ul class="office-list">${snaps.map(x => `<li><span>${L.dayLabel(x.id)} · ${fmt(x.size)} רשומות</span><button class="btn sm ghost" data-act="snap-restore" data-id="${x.id}">חזרה לנקודה הזו</button></li>`).join('')}
+      ${before ? `<li><span>לפני השחזור האחרון (${L.dayLabel(before.created_at.slice(0, 10))})</span><button class="btn sm ghost" data-act="snap-restore" data-id="before-restore">ביטול השחזור</button></li>` : ''}</ul>
+    ${folder}
   </section>`;
 }
 
@@ -442,7 +466,7 @@ function renderPhone(app) {
     return;
   }
   const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'load';
-  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : tab === 'team' ? teamView() : SOON[tab]();
+  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : tab === 'team' ? teamView() : tab === 'plan' ? PUI.phonePlanView() : PUI.forecastView();
   app.innerHTML = `
     <header class="phone-top"><h1>תכנון מחלקה</h1><div class="stats">${statusLine()}</div></header>
     <main class="phone-main">${body}</main>
@@ -486,17 +510,28 @@ function renderDesktop(app) {
         <p class="muted small">עדיפות = כמות הממתינים מעל ${th().orange} יום × הגיל שלהם בחודשים.</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
-    <section class="panel span3">${SOON.plan()}</section>
-    <section class="panel">${SOON.forecast()}</section>
-    <section class="panel">${comingSoon('הצעת חלוקה', 4, '„הצע חלוקה": בכל יום מקצה עובדים למשרד עם העדיפות הגבוהה ביותר, רק למי שיודע לעבוד עליו, עם הסבר לכל שיבוץ.')}</section>
+    <section class="panel span3 forecast-panel">${PUI.forecastView({ wide: true })}</section>
+    <section class="panel span3 board-panel">${PUI.boardView()}</section>
     <section class="panel span3 team-panel">${teamView({ wide: true })}</section>
+    <section class="panel span3">${comingSoon('הצעת חלוקה', 4, '„הצע חלוקה": בכל יום מקצה עובדים למשרד עם העדיפות הגבוהה ביותר, רק למי שיודע לעבוד עליו, עם הסבר לכל שיבוץ.')}</section>
   </main>`;
   bindEntry($('.entry-panel', app));
 }
 
 /* ---------- רינדור ---------- */
 
+let snapToday = null;
+/** עותק יומי: נוצר בפתיחה, או ברגע הראשון שיש נתונים ביום שעוד אין לו עותק. */
+function maybeSnapshot() {
+  const t = L.todayStr();
+  if (snapToday === t) return;
+  setTimeout(async () => {
+    try { if (await AB.dailySnapshot() || (await AB.listSnapshots()).some(x => x.id === t)) { snapToday = t; S.snapshots = await AB.listSnapshots(); } } catch { /* */ }
+  }, 50);
+}
+
 function render() {
+  maybeSnapshot();
   applyTheme();
   const app = $('#app');
   const y = window.scrollY;
@@ -665,8 +700,37 @@ async function doRestore() {
 
 /* ---------- אירועים ---------- */
 
+async function refreshBackupState() {
+  S.snapshots = await AB.listSnapshots();
+  if (AB.folderSupported()) {
+    const meta = await db.get('meta', 'backup_dir');
+    S.folder = meta?.name || null;
+    S.folderPerm = await AB.folderPermission();
+    S.folderLast = await AB.folderLast();
+  }
+}
+
+async function folderBackup(interactive) {
+  if (interactive && (await AB.folderPermission(true)) !== 'granted') return toast('אין הרשאה לתיקייה', 'err');
+  const name = await AB.writeToFolder();
+  if (name) { markBackedUp(); if (interactive) toast(`נשמר: ${name}`, 'ok'); }
+  await refreshBackupState();
+}
+
 async function onAct(act, el) {
+  if (await PUI.onAct(act, el)) return;
   switch (act) {
+    case 'folder-choose':
+      try { await AB.chooseFolder(); await folderBackup(true); } catch (e) { if (e?.name !== 'AbortError') toast('בחירת התיקייה נכשלה', 'err'); }
+      render(); break;
+    case 'folder-allow': case 'folder-now': await folderBackup(true); render(); break;
+    case 'folder-forget': await AB.forgetFolder(); await refreshBackupState(); render(); break;
+    case 'snap-restore': {
+      const id = el.dataset.id;
+      if (!confirm(id === 'before-restore' ? 'לחזור למצב שלפני השחזור האחרון?' : `לחזור למצב מ-${L.dayLabel(id)}? כל מה שהשתנה מאז יוחלף (המצב הנוכחי יישמר כ„לפני השחזור").`)) return;
+      await AB.restoreSnapshot(id); await loadAll(); await refreshBackupState(); S.draft = null;
+      toast('הנתונים שוחזרו', 'ok'); render(); break;
+    }
     case 'entry-open': S.draft = newDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
     case 'entry-close': S.draft = null; S.entryOpen = false; render(); break;
     case 'entry-reset': S.draft = null; render(); break;
@@ -773,6 +837,12 @@ async function main() {
   await loadAll();
   S.persisted = await db.requestPersist();
   bindGlobal();
+  PUI.bind();
+  try {
+    await AB.dailySnapshot();
+    await refreshBackupState();
+    if (S.folderPerm === 'granted' && (!S.folderLast || S.folderLast.at.slice(0, 10) !== L.todayStr())) await folderBackup(false);
+  } catch (e) { console.warn('auto backup', e); }
   render();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -784,4 +854,4 @@ main().catch(err => {
 });
 
 // חשיפה לבדיקות בלבד
-window.__planner = { S, db, L };
+window.__planner = { S, db, L, AB };

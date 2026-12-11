@@ -2,11 +2,13 @@
 // כל רשומה נושאת updated_at, כדי שמיזוג גיבויים יבחר את הגרסה החדשה יותר.
 
 const DB_NAME = 'planner';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 export const STORES = ['offices', 'backlog', 'intake', 'office_skills', 'site_snapshot', 'plans', 'settings'];
+// מאגרים מקומיים בלבד, שלא נכנסים לקובץ הגיבוי: גיבויים אוטומטיים במכשיר והגדרות המכשיר (כמו תיקיית הגיבוי)
+export const LOCAL_STORES = ['auto_backups', 'meta'];
 const KEYS = {
   offices: 'id', backlog: 'id', intake: 'id', office_skills: 'id',
-  site_snapshot: 'id', plans: 'id', settings: 'id',
+  site_snapshot: 'id', plans: 'id', settings: 'id', auto_backups: 'id', meta: 'id',
 };
 
 let dbp = null;
@@ -16,7 +18,7 @@ function open() {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
-      for (const s of STORES) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: KEYS[s] });
+      for (const s of [...STORES, ...LOCAL_STORES]) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: KEYS[s] });
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -51,6 +53,9 @@ export function put(store, rec, keepStamp = false) {
 export function putMany(store, recs) {
   return tx(store, 'readwrite', st => Promise.all(recs.map(r => reqP(st.put(r)))));
 }
+/** שמירה בלי לגעת ב-updated_at (למאגרים המקומיים). */
+export function putRaw(store, rec) { return tx(store, 'readwrite', st => reqP(st.put(rec))).then(() => rec); }
+export function clear(store) { return tx(store, 'readwrite', st => reqP(st.clear())); }
 export function del(store, id) { return tx(store, 'readwrite', st => reqP(st.delete(id))); }
 
 export async function dumpAll() {
