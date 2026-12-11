@@ -1,0 +1,176 @@
+// לוגיקה טהורה (בלי DOM ובלי אחסון), כדי שגם הפריסה לטלפון וגם הפריסה למחשב ישתמשו בה ושאפשר יהיה לבדוק אותה.
+
+export const DAY = 86400000;
+
+export function todayStr(d = new Date()) {
+  const z = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${z(d.getMonth() + 1)}-${z(d.getDate())}`;
+}
+export function parseDay(s) { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); }
+export function monthStr(d) { return todayStr(d).slice(0, 7); }
+export function addMonths(ym, n) {
+  const [y, m] = ym.split('-').map(Number);
+  const d = new Date(y, m - 1 + n, 1);
+  return monthStr(d);
+}
+
+const HEB_MONTHS = ['ינואר', 'פברואר', 'מרץ', 'אפריל', 'מאי', 'יוני', 'יולי', 'אוגוסט', 'ספטמבר', 'אוקטובר', 'נובמבר', 'דצמבר'];
+export function monthLabel(ym, short = false) {
+  const [y, m] = ym.split('-').map(Number);
+  const name = HEB_MONTHS[m - 1];
+  return short ? `${name.slice(0, 3)}׳ ${String(y).slice(2)}` : `${name} ${y}`;
+}
+export function dayLabel(s) {
+  const d = parseDay(s);
+  return `${d.getDate()}.${d.getMonth() + 1}.${String(d.getFullYear()).slice(2)}`;
+}
+
+/** גיל בימים של דוח שנכנס בחודש ym, לפי תחילת החודש (הערכה שמרנית: הגיל המקסימלי). */
+export function monthAgeDays(ym, refDay) {
+  const [y, m] = ym.split('-').map(Number);
+  return Math.max(0, Math.round((parseDay(refDay) - new Date(y, m - 1, 1)) / DAY));
+}
+
+export function backlogKey(kind, officeId) { return `${kind}|${officeId ?? 'all'}`; }
+export function backlogId(kind, officeId, date) { return `${backlogKey(kind, officeId)}|${date}`; }
+
+/** מקבץ צילומי מצב לפי (סוג, משרד) וממיין מהחדש לישן. */
+export function groupSnapshots(backlog) {
+  const g = new Map();
+  for (const r of backlog) {
+    if (r.deleted) continue;
+    const k = backlogKey(r.kind, r.office_id);
+    if (!g.has(k)) g.set(k, []);
+    g.get(k).push(r);
+  }
+  for (const list of g.values()) list.sort((a, b) => b.date.localeCompare(a.date));
+  return g;
+}
+
+export function levelFor(ageDays, th) {
+  if (ageDays > th.red) return 'red';
+  if (ageDays > th.orange) return 'orange';
+  return 'green';
+}
+
+/**
+ * סיכום של צילום מצב אחד.
+ * עדיפות = סכום, על כל חודש שעבר את הסף הכתום, של כמות × גיל בחודשים.
+ * כך 100 דוחות בני 4 חודשים שווים 400 נקודות, ו-100 דוחות בני חודשיים (מתחת לסף) שווים 0.
+ */
+export function summarize(snap, th) {
+  const empty = { total: 0, oldestMonth: null, oldestAge: 0, overOrange: 0, overRed: 0, level: 'green', score: 0, months: [] };
+  if (!snap) return empty;
+  const ref = snap.date;
+  const months = Object.entries(snap.months || {})
+    .filter(([, n]) => Number(n) > 0)
+    .map(([ym, n]) => ({ ym, n: Number(n), age: monthAgeDays(ym, ref) }))
+    .sort((a, b) => a.ym.localeCompare(b.ym));
+  if (!months.length) return empty;
+  let total = 0, overOrange = 0, overRed = 0, score = 0;
+  for (const m of months) {
+    total += m.n;
+    if (m.age > th.orange) { overOrange += m.n; score += m.n * (m.age / 30); }
+    if (m.age > th.red) overRed += m.n;
+  }
+  const oldest = months[0];
+  return {
+    total, oldestMonth: oldest.ym, oldestAge: oldest.age, overOrange, overRed,
+    level: levelFor(oldest.age, th), score: Math.round(score), months,
+  };
+}
+
+/**
+ * שורות למסך העומס: לכל משרד פעיל ולפניות, הצילום האחרון, הקודם, והשינוי.
+ * ממוין לפי עדיפות (הגבוהה קודם).
+ */
+export function loadRows(offices, backlog, th) {
+  const g = groupSnapshots(backlog);
+  const targets = [
+    ...offices.filter(o => o.active && !o.deleted).map(o => ({ kind: 'reports', office: o, name: o.name })),
+    { kind: 'inquiries', office: null, name: 'פניות' },
+  ];
+  const rows = targets.map(t => {
+    const list = g.get(backlogKey(t.kind, t.office?.id ?? null)) || [];
+    const cur = list[0] || null, prev = list[1] || null;
+    const s = summarize(cur, th), p = prev ? summarize(prev, th) : null;
+    return {
+      ...t, cur, prev, ...s,
+      delta: p ? s.total - p.total : null,
+      prevDate: prev?.date ?? null,
+    };
+  });
+  rows.sort((a, b) => b.score - a.score || b.oldestAge - a.oldestAge || b.total - a.total);
+  return rows;
+}
+
+/** הסבר קצר במילים למדד העדיפות. */
+export function explainRow(r, th) {
+  if (!r.cur) return 'עוד לא הוזן עומס';
+  if (!r.total) return 'אין ממתינים';
+  const parts = [];
+  if (r.overRed) parts.push(`${r.overRed} מעל ${th.red} יום`);
+  if (r.overOrange - r.overRed) parts.push(`${r.overOrange - r.overRed} בין ${th.orange} ל-${th.red} יום`);
+  if (!parts.length) parts.push(`הכול מתחת ל-${th.orange} יום`);
+  return parts.join(' · ');
+}
+
+/** החודשים שיוצגו כעמודות בטבלת ההזנה: מהישן ביותר שיש בו ממתינים ועד החודש הנוכחי. */
+export function monthColumns(backlog, refDay, minMonths = 4) {
+  const cur = refDay.slice(0, 7);
+  let first = addMonths(cur, -(minMonths - 1));
+  const g = groupSnapshots(backlog);
+  for (const list of g.values()) {
+    const snap = list[0];
+    for (const [ym, n] of Object.entries(snap.months || {})) if (Number(n) > 0 && ym < first) first = ym;
+  }
+  const out = [];
+  for (let ym = first; ym <= cur; ym = addMonths(ym, 1)) out.push(ym);
+  return out;
+}
+
+/* ---------- גיבוי ומיזוג ---------- */
+
+/**
+ * מתכנן מיזוג של קובץ גיבוי אל הנתונים המקומיים, רשומה-רשומה, לפי updated_at.
+ * מחזיר מה יתווסף, מה יעודכן, ומה נשאר כי המקומי חדש יותר. לא נוגע באחסון.
+ */
+export function planMerge(local, incoming, stores) {
+  const plan = { add: [], update: [], keepLocal: [], same: 0 };
+  for (const s of stores) {
+    if (s === 'site_snapshot') continue; // נתוני האתר: לפי תאריך ייבוא, ראו למטה
+    const loc = new Map((local[s] || []).map(r => [r.id, r]));
+    for (const r of incoming[s] || []) {
+      const l = loc.get(r.id);
+      if (!l) plan.add.push({ store: s, rec: r });
+      else if ((r.updated_at || '') > (l.updated_at || '')) plan.update.push({ store: s, rec: r, old: l });
+      else if ((r.updated_at || '') < (l.updated_at || '')) plan.keepLocal.push({ store: s, rec: l });
+      else plan.same++;
+    }
+  }
+  const ls = (local.site_snapshot || [])[0], is = (incoming.site_snapshot || [])[0];
+  if (is && (!ls || (is.imported_at || '') > (ls.imported_at || ''))) plan.update.push({ store: 'site_snapshot', rec: is, old: ls || null });
+  return plan;
+}
+
+export const STORE_LABELS = {
+  offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא',
+  site_snapshot: 'נתוני אתר', plans: 'תוכניות', settings: 'הגדרות',
+};
+
+export function describeMerge(plan) {
+  const count = list => {
+    const m = {};
+    for (const x of list) m[x.store] = (m[x.store] || 0) + 1;
+    return Object.entries(m).map(([s, n]) => `${STORE_LABELS[s] || s}: ${n}`).join(', ');
+  };
+  return {
+    add: count(plan.add), update: count(plan.update), keepLocal: count(plan.keepLocal),
+    nAdd: plan.add.length, nUpdate: plan.update.length, nKeep: plan.keepLocal.length, nSame: plan.same,
+  };
+}
+
+export function daysSince(iso, now = new Date()) {
+  if (!iso) return null;
+  return Math.floor((now - new Date(iso)) / DAY);
+}

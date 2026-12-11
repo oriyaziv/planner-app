@@ -1,0 +1,683 @@
+import * as db from './db.js';
+import * as L from './logic.js';
+import * as X from './export.js';
+
+const APP_VERSION = '0.2.0';
+const DEFAULT_SETTINGS = {
+  id: 'main',
+  age_thresholds: { orange: 60, red: 90 },
+  work_days: [0, 1, 2, 3, 4], // א׳–ה׳
+  computers: null, // מגיע מקובץ הפתיחה או מנתוני האתר
+  backup_reminder_days: 7,
+};
+const TABS = [
+  { id: 'load', label: 'עומס', icon: '📊' },
+  { id: 'plan', label: 'תכנון', icon: '🗓' },
+  { id: 'forecast', label: 'תחזית', icon: '📉' },
+  { id: 'team', label: 'צוות', icon: '👥' },
+  { id: 'more', label: 'עוד', icon: '☰' },
+];
+
+/* ---------- מצב ---------- */
+const S = {
+  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, plans: [],
+  tab: localStorage.getItem('planner.tab') || 'load',
+  layoutPref: localStorage.getItem('planner.layout') || 'auto',
+  themePref: localStorage.getItem('planner.theme') || 'auto',
+  persisted: false,
+  draft: null,     // טיוטת הזנת עומס
+  entryOpen: false,
+};
+const pref = (k, v) => localStorage.setItem('planner.' + k, v);
+const lastBackup = () => localStorage.getItem('planner.last_backup_at');
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmt = n => (n ?? 0).toLocaleString('he-IL');
+const th = () => S.settings.age_thresholds;
+const activeOffices = () => S.offices.filter(o => o.active && !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100) || a.name.localeCompare(b.name, 'he'));
+
+async function loadAll() {
+  [S.offices, S.backlog, S.plans] = await Promise.all([db.all('offices'), db.all('backlog'), db.all('plans')]);
+  const st = await db.get('settings', 'main');
+  S.settings = { ...DEFAULT_SETTINGS, ...(st || {}), age_thresholds: { ...DEFAULT_SETTINGS.age_thresholds, ...(st?.age_thresholds || {}) } };
+  S.site = (await db.all('site_snapshot'))[0] || null;
+}
+
+/* ---------- עזרי ממשק ---------- */
+function toast(msg, kind = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + kind;
+  t.textContent = msg;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('show'));
+  setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 2600);
+}
+
+function openDialog(html, { wide = false } = {}) {
+  const d = document.createElement('dialog');
+  d.className = 'dlg' + (wide ? ' wide' : '');
+  d.innerHTML = html;
+  document.body.appendChild(d);
+  d.addEventListener('close', () => d.remove());
+  d.addEventListener('click', e => { if (e.target === d) d.close(); });
+  d.showModal();
+  return d;
+}
+
+function isDesktop() {
+  if (S.layoutPref === 'phone') return false;
+  if (S.layoutPref === 'desktop') return true;
+  return window.matchMedia('(min-width: 900px)').matches;
+}
+
+function applyTheme() {
+  const t = S.themePref === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : S.themePref;
+  document.documentElement.dataset.theme = t;
+}
+
+/* ---------- רכיבים משותפים ---------- */
+
+function latestLoadDate() {
+  let d = null;
+  for (const r of S.backlog) if (!r.deleted && (!d || r.date > d)) d = r.date;
+  return d;
+}
+
+function statusLine() {
+  const ld = latestLoadDate();
+  const lb = lastBackup();
+  const bd = L.daysSince(lb);
+  return `
+    <span class="stat"><span class="k">נתוני אתר</span> ${S.site ? L.dayLabel(S.site.imported_at.slice(0, 10)) : '<span class="muted">לא נטענו</span>'}</span>
+    <span class="stat"><span class="k">עומס</span> ${ld ? L.dayLabel(ld) : '<span class="muted">לא הוזן</span>'}</span>
+    <span class="stat ${bd === null || bd > S.settings.backup_reminder_days ? 'warn' : ''}"><span class="k">גיבוי</span> ${lb ? L.dayLabel(lb.slice(0, 10)) : 'אף פעם'}</span>`;
+}
+
+function backupBanner() {
+  if (!S.backlog.length) return '';
+  const bd = L.daysSince(lastBackup());
+  if (bd !== null && bd <= S.settings.backup_reminder_days) return '';
+  return `<div class="banner warn">${bd === null ? 'עוד לא נעשה גיבוי במכשיר הזה.' : `עברו ${bd} ימים מהגיבוי האחרון.`}
+    <button class="btn sm" data-act="backup">⬇ גיבוי עכשיו</button></div>`;
+}
+
+/** פס גיל: כל חודש כמקטע ברוחב יחסי לכמות, בצבע לפי הגיל. */
+function ageBar(r) {
+  if (!r.total) return '<div class="agebar empty"></div>';
+  return `<div class="agebar" role="img" aria-label="התפלגות לפי חודש כניסה">${r.months.map(m =>
+    `<span class="seg ${L.levelFor(m.age, th())}" style="flex:${m.n}" title="${L.monthLabel(m.ym)}: ${m.n}"></span>`).join('')}</div>`;
+}
+
+function deltaChip(r) {
+  if (r.delta === null || r.delta === undefined) return '';
+  if (r.delta === 0) return `<span class="delta">ללא שינוי</span>`;
+  const up = r.delta > 0;
+  return `<span class="delta ${up ? 'up' : 'down'}" title="מאז ${L.dayLabel(r.prevDate)}">${up ? '▲' : '▼'} ${fmt(Math.abs(r.delta))}</span>`;
+}
+
+function loadCard(r, rank) {
+  const oldest = r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} · ${r.oldestAge} יום` : '—';
+  return `
+  <article class="lcard lvl-${r.cur ? r.level : 'none'}">
+    <div class="lc-head">
+      <span class="rank">${rank}</span>
+      <h3>${esc(r.name)}${r.kind === 'inquiries' ? ' <span class="tag">כל המשרדים</span>' : ''}</h3>
+      ${deltaChip(r)}
+    </div>
+    <div class="lc-body">
+      <div class="big"><b>${r.cur ? fmt(r.total) : '—'}</b><small>ממתינים</small></div>
+      <div class="big"><b class="lvl-text">${r.cur ? oldest : '—'}</b><small>הישן ביותר</small></div>
+    </div>
+    ${ageBar(r)}
+    <div class="lc-foot">${esc(L.explainRow(r, th()))}${r.score ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : ''}</div>
+  </article>`;
+}
+
+function legend() {
+  const t = th();
+  return `<div class="legend"><span><i class="dot green"></i>עד ${t.orange} יום</span><span><i class="dot orange"></i>${t.orange + 1}–${t.red}</span><span><i class="dot red"></i>מעל ${t.red}</span></div>`;
+}
+
+/* ---------- הזנת עומס ---------- */
+
+function newDraft() {
+  const date = L.todayStr();
+  const g = L.groupSnapshots(S.backlog);
+  const cells = {};
+  const targets = [...activeOffices().map(o => ({ kind: 'reports', id: o.id })), { kind: 'inquiries', id: null }];
+  for (const t of targets) {
+    const k = L.backlogKey(t.kind, t.id);
+    const last = (g.get(k) || [])[0];
+    cells[k] = { ...(last?.months || {}) };
+  }
+  return { date, cells, orig: JSON.parse(JSON.stringify(cells)), extra: 0 };
+}
+
+function draftMonths() {
+  const cols = L.monthColumns(S.backlog, S.draft.date);
+  for (let i = 0; i < S.draft.extra; i++) cols.unshift(L.addMonths(cols[0], -1));
+  return cols;
+}
+
+function entryTable() {
+  const d = S.draft;
+  const months = draftMonths();
+  const rows = [...activeOffices().map(o => ({ k: L.backlogKey('reports', o.id), name: o.name })), { k: L.backlogKey('inquiries', null), name: 'פניות', sep: true }];
+  const cell = (k, ym) => {
+    const v = d.cells[k]?.[ym];
+    const o = d.orig[k]?.[ym];
+    const changed = (Number(v) || 0) !== (Number(o) || 0);
+    return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
+  };
+  const rowTotal = k => Object.values(d.cells[k] || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+  return `
+  <div class="entry-wrap">
+    <table class="entry">
+      <thead><tr><th class="sticky">משרד</th>${months.map(ym => {
+        const lvl = L.levelFor(L.monthAgeDays(ym, d.date), th());
+        return `<th class="m lvl-${lvl}">${L.monthLabel(ym, true)}</th>`;
+      }).join('')}<th class="tot">סה״כ</th></tr></thead>
+      <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''}"><th class="sticky">${esc(r.name)}</th>${months.map(ym => cell(r.k, ym)).join('')}<td class="tot" data-tot="${r.k}">${fmt(rowTotal(r.k))}</td></tr>`).join('')}</tbody>
+    </table>
+  </div>
+  <div class="entry-actions">
+    <button class="btn ghost sm" data-act="entry-more-months">＋ חודש מוקדם יותר</button>
+    <span class="muted small">המספרים הועתקו מהעדכון הקודם. מתקנים רק מה שהשתנה.</span>
+  </div>`;
+}
+
+function entryForm({ inline = false } = {}) {
+  if (!S.draft) S.draft = newDraft();
+  return `
+  <div class="entry-form ${inline ? 'inline' : ''}">
+    <div class="entry-top">
+      <label>תאריך הצילום <input type="date" id="entry-date" value="${S.draft.date}" max="${L.todayStr()}"></label>
+      ${inline ? '' : legend()}
+    </div>
+    <div id="entry-table">${entryTable()}</div>
+    <div class="entry-save">
+      <button class="btn primary" data-act="entry-save">💾 שמירת צילום מצב</button>
+      ${inline ? '<button class="btn ghost" data-act="entry-reset">ביטול שינויים</button>' : '<button class="btn ghost" data-act="entry-close">ביטול</button>'}
+    </div>
+  </div>`;
+}
+
+function bindEntry(root) {
+  root.addEventListener('input', e => {
+    const inp = e.target.closest('input.num');
+    if (inp) {
+      const v = inp.value.replace(/[^\d]/g, '');
+      if (v !== inp.value) inp.value = v;
+      const { k, ym } = inp.dataset;
+      S.draft.cells[k] = S.draft.cells[k] || {};
+      if (v === '' || v === '0') delete S.draft.cells[k][ym]; else S.draft.cells[k][ym] = Number(v);
+      inp.classList.toggle('changed', (Number(v) || 0) !== (Number(S.draft.orig[k]?.[ym]) || 0));
+      const tot = root.querySelector(`[data-tot="${CSS.escape(k)}"]`);
+      if (tot) tot.textContent = fmt(Object.values(S.draft.cells[k]).reduce((a, b) => a + (Number(b) || 0), 0));
+    }
+    if (e.target.id === 'entry-date') S.draft.date = e.target.value || L.todayStr();
+  });
+  root.addEventListener('focusin', e => { if (e.target.matches('input.num')) e.target.select(); });
+}
+
+async function saveDraft() {
+  const d = S.draft;
+  if (!d.date) return toast('צריך לבחור תאריך', 'err');
+  const recs = [];
+  const now = db.nowIso();
+  for (const [k, months] of Object.entries(d.cells)) {
+    const [kind, oid] = k.split('|');
+    const office_id = oid === 'all' ? null : oid;
+    const clean = {};
+    for (const [ym, n] of Object.entries(months)) if (Number(n) > 0) clean[ym] = Number(n);
+    recs.push({ id: L.backlogId(kind, office_id, d.date), date: d.date, kind, office_id, months: clean, updated_at: now });
+  }
+  await db.putMany('backlog', recs);
+  S.backlog = await db.all('backlog');
+  S.draft = null;
+  S.entryOpen = false;
+  toast(`נשמר צילום מצב ל-${L.dayLabel(d.date)}`, 'ok');
+  render();
+}
+
+/* ---------- טלפון ---------- */
+
+/** מסך פתיחה: אין עדיין שום נתון במכשיר. */
+function welcome() {
+  return `<section class="panel welcome">
+    <h2>ברוך הבא</h2>
+    <p>אין עדיין נתונים במכשיר הזה. כל הנתונים נשמרים רק כאן, ומגיעים מקובץ:</p>
+    <ul>
+      <li><b>קובץ פתיחה</b> או <b>קובץ גיבוי</b> מהמכשיר השני</li>
+      <li class="muted">קובץ »ייצוא לתכנון« מאתר הנוכחות (בקרוב)</li>
+    </ul>
+    <button class="btn primary wide" data-act="restore">⬆ פתיחת קובץ</button>
+    <p class="muted small">אפשר גם להוסיף משרדים ידנית בלשונית „עוד" ← משרדים.</p>
+  </section>`;
+}
+const isEmpty = () => !S.offices.some(o => !o.deleted) && !S.backlog.length;
+
+function phoneLoad() {
+  if (isEmpty()) return welcome();
+  const rows = L.loadRows(activeOffices(), S.backlog, th());
+  const any = rows.some(r => r.cur);
+  return `
+    ${backupBanner()}
+    <button class="btn primary huge" data-act="entry-open">✏️ עדכון עומס</button>
+    ${any ? `<div class="section-head"><h2>במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות ממתינים מכל חודש כניסה.</p></div>`}
+    <div class="cards">${any ? rows.map((r, i) => loadCard(r, i + 1)).join('') : ''}</div>`;
+}
+
+function phoneEntry() {
+  return `<div class="sheet-head"><button class="icon-btn" data-act="entry-close" aria-label="חזרה">→</button><h2>עדכון עומס</h2></div>
+    ${entryForm()}`;
+}
+
+function comingSoon(title, stage, what) {
+  return `<div class="soon"><h2>${title}</h2><span class="stage">שלב ${stage}</span><p>${what}</p></div>`;
+}
+
+const SOON = {
+  plan: () => comingSoon('לוח תכנון', 3, 'עובדים × ימים, ובכל משבצת המשרד. משנים שיבוץ ורואים מיד את השינוי בתחזית. צריך את נתוני האתר (שלב 2).'),
+  forecast: () => comingSoon('תחזית', 3, 'לכל משרד: כמה יטופל בכל שבוע, מתי הוא יתרוקן ומתי ייגמרו הישנים.'),
+  team: () => comingSoon('צוות וידע', 4, 'מה כל עובד יודע, כמה הוא מוציא ביום, ומשרדים שרק עובד אחד יודע לעבוד עליהם.'),
+};
+
+function exportPanel() {
+  const has = S.backlog.some(r => !r.deleted);
+  return `
+  <section class="panel export-panel">
+    <h2>ייצוא נתונים למצגת</h2>
+    <p class="muted small">הנתונים העדכניים, השינוי מהעדכון הקודם והמגמה לאורך זמן. הקובץ נשמר במכשיר, ואתה בוחר לאן להעביר אותו.</p>
+    <div class="export-grid">
+      <button class="btn" data-act="export-csv" ${has ? '' : 'disabled'}><b>📊 טבלה לאקסל</b><small>CSV: אקסל, Google Sheets, PowerPoint</small></button>
+      <button class="btn" data-act="export-md" ${has ? '' : 'disabled'}><b>📝 סיכום טקסט</b><small>להדבקה ב-Claude, ChatGPT, Gamma, Copilot</small></button>
+      <button class="btn" data-act="export-json" ${has ? '' : 'disabled'}><b>{ } JSON</b><small>לכלים שקוראים נתונים מובנים</small></button>
+    </div>
+    ${has ? '' : '<p class="muted small">צריך קודם להזין עומס.</p>'}
+  </section>`;
+}
+
+function moreView() {
+  return `
+  ${exportPanel()}
+  <section class="panel">
+    <h2>נתונים מהאתר</h2>
+    <button class="btn wide" disabled>⬆ טעינת נתונים מהאתר</button>
+    <p class="muted small">יגיע בשלב 2, אחרי שיתווסף לאתר הכפתור »ייצוא לתכנון«.</p>
+  </section>
+  <section class="panel">
+    <h2>גיבוי והעברה בין מכשירים</h2>
+    <p class="muted small">אין סנכרון אוטומטי. מורידים קובץ גיבוי, שולחים אותו לעצמך במייל ופותחים אותו במכשיר השני.</p>
+    <div class="btn-row">
+      <button class="btn" data-act="backup">⬇ גיבוי</button>
+      ${navigator.canShare ? '<button class="btn" data-act="backup-share">✉ שליחה במייל</button>' : ''}
+      <button class="btn" data-act="restore">⬆ שחזור / מיזוג</button>
+    </div>
+    <p class="small">גיבוי אחרון במכשיר הזה: <b>${lastBackup() ? L.dayLabel(lastBackup().slice(0, 10)) : 'אף פעם'}</b></p>
+  </section>
+  ${settingsView()}
+  ${historyView()}
+  <section class="panel">
+    <h2>על האפליקציה</h2>
+    <p class="small">גרסה ${APP_VERSION}. כל הנתונים נשמרים רק במכשיר הזה. ${S.persisted ? '✅ הדפדפן התחייב לא למחוק אותם.' : '⚠️ הדפדפן עדיין לא התחייב לא למחוק את הנתונים. התקנה כאפליקציה (במסך הבית) בדרך כלל פותרת את זה.'}</p>
+  </section>`;
+}
+
+function settingsView() {
+  const t = th();
+  const offs = S.offices.filter(o => !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100));
+  return `
+  <section class="panel">
+    <h2>הגדרות</h2>
+    <div class="form-grid">
+      <label>כתום מעל (ימים)<input type="number" min="1" id="set-orange" value="${t.orange}"></label>
+      <label>אדום מעל (ימים)<input type="number" min="1" id="set-red" value="${t.red}"></label>
+      <label>מחשבים<input type="number" min="1" id="set-computers" value="${S.settings.computers ?? ''}" placeholder="לא הוגדר"></label>
+      <label>תזכורת גיבוי אחרי (ימים)<input type="number" min="1" id="set-backup-days" value="${S.settings.backup_reminder_days}"></label>
+    </div>
+    <div class="form-grid">
+      <label>תצוגה<select id="set-layout">
+        <option value="auto" ${S.layoutPref === 'auto' ? 'selected' : ''}>אוטומטית לפי רוחב המסך</option>
+        <option value="phone" ${S.layoutPref === 'phone' ? 'selected' : ''}>טלפון</option>
+        <option value="desktop" ${S.layoutPref === 'desktop' ? 'selected' : ''}>מחשב</option></select></label>
+      <label>ערכת צבעים<select id="set-theme">
+        <option value="auto" ${S.themePref === 'auto' ? 'selected' : ''}>לפי המכשיר</option>
+        <option value="light" ${S.themePref === 'light' ? 'selected' : ''}>בהירה</option>
+        <option value="dark" ${S.themePref === 'dark' ? 'selected' : ''}>כהה</option></select></label>
+    </div>
+    <button class="btn primary" data-act="settings-save">שמירת הגדרות</button>
+  </section>
+  <section class="panel">
+    <h2>משרדים</h2>
+    <p class="muted small">כשנתוני האתר ייטענו, המשרדים יותאמו לפי השם.</p>
+    <ul class="office-list">${offs.map(o => `
+      <li class="${o.active ? '' : 'inactive'}">
+        <span>${esc(o.name)}${o.source === 'site' ? ' <span class="tag">מהאתר</span>' : ''}</span>
+        <button class="btn sm ghost" data-act="office-toggle" data-id="${o.id}">${o.active ? 'השבתה' : 'הפעלה'}</button>
+        ${o.source === 'site' ? '' : `<button class="btn sm ghost" data-act="office-rename" data-id="${o.id}">שינוי שם</button>`}
+      </li>`).join('')}</ul>
+    <div class="btn-row"><input id="new-office" placeholder="שם משרד חדש"><button class="btn" data-act="office-add">＋ הוספה</button></div>
+  </section>`;
+}
+
+function historyView() {
+  const dates = [...new Set(S.backlog.filter(r => !r.deleted).map(r => r.date))].sort().reverse();
+  if (!dates.length) return '';
+  return `
+  <section class="panel">
+    <h2>צילומי מצב שנשמרו</h2>
+    <ul class="office-list">${dates.slice(0, 20).map(d => {
+      const recs = S.backlog.filter(r => !r.deleted && r.date === d);
+      const tot = recs.reduce((a, r) => a + Object.values(r.months).reduce((x, y) => x + y, 0), 0);
+      return `<li><span>${L.dayLabel(d)} · ${fmt(tot)} ממתינים</span><button class="btn sm ghost" data-act="snap-del" data-date="${d}">מחיקה</button></li>`;
+    }).join('')}</ul>
+  </section>`;
+}
+
+function renderPhone(app) {
+  document.body.className = 'phone';
+  if (S.entryOpen) {
+    app.innerHTML = `<main class="phone-main sheet">${phoneEntry()}</main>`;
+    bindEntry(app);
+    // החודשים החדשים (שמשתנים הכי הרבה) בצד השמאלי; שם המשרד נשאר דבוק בגלילה.
+    const w = $('.entry-wrap', app);
+    if (w) w.scrollLeft = -w.scrollWidth;
+    return;
+  }
+  const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'load';
+  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : SOON[tab]();
+  app.innerHTML = `
+    <header class="phone-top"><h1>תכנון מחלקה</h1><div class="stats">${statusLine()}</div></header>
+    <main class="phone-main">${body}</main>
+    <nav class="tabbar">${TABS.map(t => `<button class="${t.id === tab ? 'on' : ''}" data-tab="${t.id}"><span class="i">${t.icon}</span>${t.label}</button>`).join('')}</nav>`;
+}
+
+/* ---------- מחשב ---------- */
+
+function renderDesktop(app) {
+  document.body.className = 'desktop';
+  const rows = L.loadRows(activeOffices(), S.backlog, th());
+  const any = rows.some(r => r.cur);
+  app.innerHTML = `
+  <header class="dtop">
+    <h1>תכנון מחלקה</h1>
+    <div class="stats">${statusLine()}</div>
+    <div class="btn-row">
+      <button class="btn" disabled title="שלב 2">⬆ טעינה מהאתר</button>
+      <button class="btn" data-act="backup">⬇ גיבוי</button>
+      <button class="btn" data-act="restore">⬆ שחזור / מיזוג</button>
+      <button class="btn" data-act="export-open">📤 ייצוא למצגת</button>
+      <button class="btn ghost" data-act="settings-open">⚙ הגדרות</button>
+    </div>
+  </header>
+  ${backupBanner()}
+  ${isEmpty() ? `<div class="welcome-wrap">${welcome()}</div>` : ''}
+  <main class="dgrid">
+    <section class="panel span2 entry-panel">
+      <div class="section-head"><h2>עומס: משרד × חודש כניסה</h2>${legend()}</div>
+      ${entryForm({ inline: true })}
+    </section>
+    <section class="panel priority">
+      <div class="section-head"><h2>במה לטפל קודם</h2></div>
+      ${any ? `<table class="prio">
+        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th>שינוי</th><th>הישן ביותר</th><th>מעל ${th().orange}</th><th>מעל ${th().red}</th><th>עדיפות</th></tr></thead>
+        <tbody>${rows.map((r, i) => `<tr class="lvl-${r.cur ? r.level : 'none'}">
+          <td>${i + 1}</td><th>${esc(r.name)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td>${deltaChip(r)}</td>
+          <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
+          <td>${r.cur ? fmt(r.overOrange) : ''}</td><td>${r.cur ? fmt(r.overRed) : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
+          <tr class="barrow"><td></td><td colspan="7">${ageBar(r)}</td></tr>`).join('')}</tbody></table>
+        <p class="muted small">עדיפות = כמות הממתינים מעל ${th().orange} יום × הגיל שלהם בחודשים.</p>`
+        : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
+    </section>
+    <section class="panel span3">${SOON.plan()}</section>
+    <section class="panel">${SOON.forecast()}</section>
+    <section class="panel">${comingSoon('הצעת חלוקה', 4, '„הצע חלוקה": בכל יום מקצה עובדים למשרד עם העדיפות הגבוהה ביותר, רק למי שיודע לעבוד עליו, עם הסבר לכל שיבוץ.')}</section>
+    <section class="panel">${SOON.team()}</section>
+  </main>`;
+  bindEntry($('.entry-panel', app));
+}
+
+/* ---------- רינדור ---------- */
+
+function render() {
+  applyTheme();
+  const app = $('#app');
+  const y = window.scrollY;
+  if (isDesktop()) renderDesktop(app); else renderPhone(app);
+  if (!S.entryOpen) window.scrollTo(0, y);
+}
+
+/* ---------- גיבוי ---------- */
+
+async function buildBackup() {
+  const data = await db.dumpAll();
+  const payload = { app: 'department-planner', format: 1, version: APP_VERSION, exported_at: db.nowIso(), data };
+  const name = `planner_backup_${L.todayStr()}.json`;
+  return { name, blob: new Blob([JSON.stringify(payload)], { type: 'application/json' }) };
+}
+
+function download(name, text, type) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+
+/** בטלפון: חלון השיתוף של המכשיר (מייל, וואטסאפ, Drive...). אחרת: הורדה. */
+async function shareOrDownload(name, text, type) {
+  const file = new File([text], name, { type });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; } catch (e) { if (e?.name === 'AbortError') return; }
+  }
+  download(name, text, type);
+  toast('הקובץ ירד', 'ok');
+}
+
+const report = () => X.buildReport(activeOffices(), S.backlog, th());
+const exportName = ext => `planner_export_${latestLoadDate() || L.todayStr()}.${ext}`;
+
+function showMarkdown() {
+  const md = X.toMarkdown(report());
+  const dlg = openDialog(`
+    <h2>סיכום טקסט למצגת</h2>
+    <p class="muted small">מעתיקים ומדביקים בכלי המצגות או בצ'אט, למשל: „הכן מצגת של 5 שקפים מהנתונים האלה".</p>
+    <textarea class="md-preview" readonly dir="rtl">${esc(md)}</textarea>
+    <div class="btn-row end">
+      <button class="btn primary" data-copy>📋 העתקה</button>
+      <button class="btn" data-file>⬇ כקובץ</button>
+      <button class="btn ghost" data-cancel>סגירה</button>
+    </div>`, { wide: true });
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-file]').onclick = () => shareOrDownload(exportName('md'), md, 'text/markdown');
+  dlg.querySelector('[data-copy]').onclick = async () => {
+    try { await navigator.clipboard.writeText(md); toast('הועתק', 'ok'); }
+    catch { const ta = dlg.querySelector('textarea'); ta.select(); document.execCommand('copy'); toast('הועתק', 'ok'); }
+  };
+}
+
+function markBackedUp() { localStorage.setItem('planner.last_backup_at', db.nowIso()); }
+
+async function doBackup() {
+  const { name, blob } = await buildBackup();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  markBackedUp();
+  toast('קובץ הגיבוי ירד', 'ok');
+  render();
+}
+
+async function doShareBackup() {
+  const { name, blob } = await buildBackup();
+  const file = new File([blob], name, { type: 'application/json' });
+  if (!navigator.canShare?.({ files: [file] })) return doBackup();
+  try {
+    await navigator.share({ files: [file], title: name, text: 'גיבוי אפליקציית התכנון' });
+    markBackedUp();
+    render();
+  } catch { /* המשתמש ביטל */ }
+}
+
+function pickFile(accept) {
+  return new Promise(resolve => {
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = accept;
+    inp.onchange = () => resolve(inp.files[0] || null);
+    inp.click();
+  });
+}
+
+async function doRestore() {
+  const f = await pickFile('.json,application/json');
+  if (!f) return;
+  let payload;
+  try { payload = JSON.parse(await f.text()); } catch { return toast('הקובץ לא נקרא — האם זה קובץ גיבוי?', 'err'); }
+  if (payload?.app !== 'department-planner' || !payload.data) return toast('זה לא קובץ גיבוי של אפליקציית התכנון', 'err');
+  const local = await db.dumpAll();
+  const plan = L.planMerge(local, payload.data, db.STORES);
+  const d = L.describeMerge(plan);
+  const nothing = !d.nAdd && !d.nUpdate;
+  const dlg = openDialog(`
+    <h2>שחזור / מיזוג</h2>
+    <p class="small">קובץ מ-${esc(L.dayLabel(payload.exported_at.slice(0, 10)))}, ${esc(f.name)}</p>
+    ${nothing ? '<p>אין מה לעדכן: כל מה שבקובץ כבר נמצא כאן או ישן יותר.</p>' : `
+    <ul class="merge-sum">
+      ${d.nAdd ? `<li class="add">יתווספו ${d.nAdd}: ${esc(d.add)}</li>` : ''}
+      ${d.nUpdate ? `<li class="upd">יעודכנו ${d.nUpdate} (הגרסה בקובץ חדשה יותר): ${esc(d.update)}</li>` : ''}
+    </ul>`}
+    ${d.nKeep ? `<p class="small muted">${d.nKeep} רשומות יישארו כמו שהן, כי הגרסה במכשיר הזה חדשה יותר.</p>` : ''}
+    <p class="small muted">שום דבר לא נמחק מהמכשיר הזה.</p>
+    <div class="btn-row end">
+      ${nothing ? '' : '<button class="btn primary" data-ok>מיזוג</button>'}
+      <button class="btn ghost" data-cancel>${nothing ? 'סגירה' : 'ביטול'}</button>
+    </div>`);
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  const ok = dlg.querySelector('[data-ok]');
+  if (ok) ok.onclick = async () => {
+    const by = {};
+    for (const x of [...plan.add, ...plan.update]) (by[x.store] ||= []).push(x.rec);
+    for (const [s, recs] of Object.entries(by)) {
+      if (s === 'site_snapshot') { for (const r of await db.all(s)) await db.del(s, r.id); }
+      await db.putMany(s, recs);
+    }
+    await loadAll();
+    dlg.close();
+    S.draft = null;
+    toast('המיזוג הסתיים', 'ok');
+    render();
+  };
+}
+
+/* ---------- אירועים ---------- */
+
+async function onAct(act, el) {
+  switch (act) {
+    case 'entry-open': S.draft = newDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
+    case 'entry-close': S.draft = null; S.entryOpen = false; render(); break;
+    case 'entry-reset': S.draft = null; render(); break;
+    case 'entry-save': await saveDraft(); break;
+    case 'entry-more-months': S.draft.extra++; $('#entry-table').innerHTML = entryTable(); break;
+    case 'backup': await doBackup(); break;
+    case 'export-csv': await shareOrDownload(exportName('csv'), X.toCsv(report()), 'text/csv'); break;
+    case 'export-json': await shareOrDownload(exportName('json'), X.toJson(report()), 'application/json'); break;
+    case 'export-md': showMarkdown(); break;
+    case 'export-open': {
+      const dlg = openDialog(`${exportPanel()}<div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`);
+      dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+      dlg.addEventListener('click', e => { const b = e.target.closest('[data-act^="export-"]'); if (b && !b.disabled) { if (b.dataset.act === 'export-md') dlg.close(); onAct(b.dataset.act, b); } });
+      break;
+    }
+    case 'backup-share': await doShareBackup(); break;
+    case 'restore': await doRestore(); break;
+    case 'settings-open': {
+      const dlg = openDialog(`<div class="dlg-scroll">${settingsView()}${historyView()}</div><div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`, { wide: true });
+      dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+      dlg.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) onAct(b.dataset.act, b).then(() => { if (dlg.open) { dlg.querySelector('.dlg-scroll').innerHTML = settingsView() + historyView(); } }); });
+      break;
+    }
+    case 'settings-save': {
+      const root = el.closest('dialog') || document;
+      const n = id => Number($(id, root).value);
+      const orange = n('#set-orange'), red = n('#set-red');
+      if (!(orange > 0 && red > orange)) return toast('הסף האדום צריך להיות גדול מהכתום', 'err');
+      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 7 });
+      S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);
+      S.themePref = $('#set-theme', root).value; pref('theme', S.themePref);
+      toast('ההגדרות נשמרו', 'ok');
+      const dlg = el.closest('dialog');
+      if (dlg) dlg.close();
+      render();
+      break;
+    }
+    case 'office-add': {
+      const root = el.closest('dialog') || document;
+      const name = $('#new-office', root).value.trim();
+      if (!name) return;
+      if (S.offices.some(o => !o.deleted && o.name === name)) return toast('יש כבר משרד בשם הזה', 'err');
+      await db.put('offices', { id: 'loc-' + Date.now().toString(36), name, source: 'local', active: true, sort: 100 });
+      S.offices = await db.all('offices'); S.draft = null; render();
+      break;
+    }
+    case 'office-toggle': {
+      const o = S.offices.find(x => x.id === el.dataset.id);
+      await db.put('offices', { ...o, active: !o.active });
+      S.offices = await db.all('offices'); S.draft = null; render();
+      break;
+    }
+    case 'office-rename': {
+      const o = S.offices.find(x => x.id === el.dataset.id);
+      const name = prompt('שם חדש', o.name);
+      if (!name || !name.trim()) return;
+      await db.put('offices', { ...o, name: name.trim() });
+      S.offices = await db.all('offices'); render();
+      break;
+    }
+    case 'snap-del': {
+      const d = el.dataset.date;
+      if (!confirm(`למחוק את צילום המצב מ-${L.dayLabel(d)}?`)) return;
+      // מחיקה רכה: כך היא עוברת גם למכשיר השני דרך הגיבוי.
+      const now = db.nowIso();
+      await db.putMany('backlog', S.backlog.filter(r => r.date === d).map(r => ({ ...r, deleted: true, updated_at: now })));
+      S.backlog = await db.all('backlog'); S.draft = null; render();
+      break;
+    }
+  }
+}
+
+function bindGlobal() {
+  document.addEventListener('click', e => {
+    if (e.target.closest('dialog')) return; // לדיאלוגים יש מאזינים משלהם
+    const tab = e.target.closest('[data-tab]');
+    if (tab) { S.tab = tab.dataset.tab; pref('tab', S.tab); render(); window.scrollTo(0, 0); return; }
+    const b = e.target.closest('[data-act]');
+    if (b && !b.disabled) onAct(b.dataset.act, b);
+  });
+  let wasDesktop = isDesktop();
+  window.addEventListener('resize', () => { const d = isDesktop(); if (d !== wasDesktop) { wasDesktop = d; S.entryOpen = false; render(); } });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
+}
+
+async function main() {
+  await loadAll();
+  S.persisted = await db.requestPersist();
+  bindGlobal();
+  render();
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+}
+
+main().catch(err => {
+  document.getElementById('app').innerHTML = `<div class="fatal"><h2>שגיאה בטעינה</h2><pre>${esc(err?.stack || err)}</pre></div>`;
+});
+
+// חשיפה לבדיקות בלבד
+window.__planner = { S, db, L };
