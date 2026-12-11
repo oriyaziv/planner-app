@@ -16,9 +16,9 @@ export function makePlanUI(ctx) {
     const key = [S.site?.imported_at, S.backlog.length, S.backlog.reduce((m, r) => r.updated_at > m ? r.updated_at : m, ''),
       JSON.stringify(S.prefs.map(p => [p.id, p.track])), JSON.stringify(S.intake.map(x => [x.id, x.per_week])),
       S.settings.inquiry_mode, S.settings.inquiry_target_days, S.settings.inquiry_people,
-      S.offices.map(o => o.id + o.active + o.site_id).join(), JSON.stringify(S.settings.age_thresholds)].join('|');
+      S.offices.map(o => o.id + o.active + o.site_id).join(), JSON.stringify(S.settings.age_thresholds), JSON.stringify(S.settings.thresholds_by || {})].join('|');
     if (cache?.key !== key) {
-      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, prefs: S.prefs, settings: S.settings, intake: S.intake });
+      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, prefs: S.prefs, settings: { ...S.settings, age_thresholds: { ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} } }, intake: S.intake });
       cache = { key, m, base: F.simulate(m, null), sims: new Map() };
     }
     return cache;
@@ -41,7 +41,7 @@ export function makePlanUI(ctx) {
     const w = F.weeksUntil(m, r.emptyDay);
     return `${L.dayLabel(r.emptyDay)} <span class="muted">(${w < 1 ? 'השבוע' : `בעוד ${String(w).replace(/\.0$/, '')} שבועות`})</span>`;
   };
-  const oldText = (m, r) => !r.oldStart ? `אין ישנים מעל ${m.th.orange} יום` : r.oldDoneDay ? `הישנים (${fmt(r.oldStart)}) ייגמרו ב-${L.dayLabel(r.oldDoneDay)}` : `${fmt(r.oldStart)} ישנים לא ייגמרו באופק`;
+  const oldText = (m, r) => !r.oldStart ? `אין ישנים מעל ${r.th.orange} יום` : r.oldDoneDay ? `הישנים (${fmt(r.oldStart)}) ייגמרו ב-${L.dayLabel(r.oldDoneDay)}` : `${fmt(r.oldStart)} ישנים לא ייגמרו באופק`;
 
   /** גרף ירידת עומס: סדרה אחת (התוכנית), וקו בסיס מקווקו כשיש תוכנית פעילה. */
   function chart(r, baseR) {

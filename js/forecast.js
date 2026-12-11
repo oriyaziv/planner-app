@@ -83,7 +83,8 @@ export function buildModel({ offices, backlog, siteData, ix, settings, intake = 
     }
     t.queue = months.filter(m => m.n > 0);
     t.start = t.queue.reduce((a, m) => a + m.n, 0);
-    t.oldStart = t.queue.filter(m => L.monthAgeDays(m.ym, today) > th.orange).reduce((a, m) => a + m.n, 0);
+    t.th = L.thFor(th, t.key);
+    t.oldStart = t.queue.filter(m => L.monthAgeDays(m.ym, today) > t.th.orange).reduce((a, m) => a + m.n, 0);
   }
 
   // עובדים
@@ -185,7 +186,7 @@ function initState(model) {
   const res = new Map();
   for (const t of model.targets) {
     res.set(t.key, {
-      key: t.key, name: t.name, kind: t.kind, start: t.start, oldStart: t.oldStart, intakeWeek: t.intakeWeek,
+      key: t.key, name: t.name, kind: t.kind, th: t.th, start: t.start, oldStart: t.oldStart, intakeWeek: t.intakeWeek,
       queue: t.queue.map(m => ({ ...m })), remaining: t.start, processed: 0, emptyDay: t.start === 0 ? model.start : null,
       oldDoneDay: t.oldStart === 0 ? model.start : null, points: [{ day: model.start, remaining: t.start }], capSum: 0, days: 0, people: 0,
       weeks: [], wk: null,
@@ -282,7 +283,6 @@ const oldCount = (queue, th, today) => Math.round(queue.filter(m => L.monthAgeDa
  * בין יום ליום התור מתעדכן לפי ההצעה עצמה.
  */
 export function suggest(model, days, nameOf) {
-  const th = model.th;
   const res = initState(model);
   const plan = { days: {}, notes: {} };
   const fmtN = n => Math.round(n).toLocaleString('he-IL');
@@ -316,13 +316,14 @@ export function suggest(model, days, nameOf) {
       if (!opts.length) { assign[e.id] = e.defaultKey; notes[e.id] = e.defaultKey === 'inquiries' ? 'אין לו משרד מוגדר באתר' : 'ברירת מחדל'; continue; }
       let best = opts[0];
       if (opts.length > 1) {
-        const pr = opts.map(k => ({ k, p: pressure(left.get(k), th, day) }));
+        const thK = k => res.get(k).th;
+        const pr = opts.map(k => ({ k, p: pressure(left.get(k), thK(k), day) }));
         pr.sort((a, b) => b.p - a.p || e.rateFor(b.k) - e.rateFor(a.k));
         best = pr[0].k;
         const other = pr[1];
-        const ob = oldCount(left.get(best), th, day), oo = oldCount(left.get(other.k), th, day);
+        const ob = oldCount(left.get(best), thK(best), day), oo = oldCount(left.get(other.k), thK(other.k), day);
         notes[e.id] = pr[0].p === 0 ? `אין עבודה בשני המשרדים שלו` : ob || oo
-          ? `${nameOf(best)}: ${fmtN(ob)} ממתינים מעל ${th.orange} יום · ב${nameOf(other.k)}: ${fmtN(oo)}`
+          ? `${nameOf(best)}: ${fmtN(ob)} ישנים (מעל ${thK(best).orange} יום) · ב${nameOf(other.k)}: ${fmtN(oo)} (מעל ${thK(other.k).orange})`
           : `${nameOf(best)}: ${fmtN(left.get(best).reduce((a, m) => a + m.n, 0))} ממתינים · ב${nameOf(other.k)}: ${fmtN(left.get(other.k).reduce((a, m) => a + m.n, 0))}`;
       } else notes[e.id] = `המשרד היחיד שלו באתר`;
       notes[e.id] += ` · ~${fmtN(e.rateFor(best))} ביום`;

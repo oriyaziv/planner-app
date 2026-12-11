@@ -47,6 +47,15 @@ export function groupSnapshots(backlog) {
   return g;
 }
 
+/**
+ * הסף של יעד מסוים: th הוא {orange, red, by: {<מזהה משרד>|'inquiries': {orange, red}}}.
+ * יעד בלי סף משלו מקבל את ברירת המחדל.
+ */
+export function thFor(th, key) {
+  const o = th?.by?.[key];
+  return o && o.orange > 0 && o.red > o.orange ? { orange: Number(o.orange), red: Number(o.red), own: true } : { orange: th.orange, red: th.red, own: false };
+}
+
 export function levelFor(ageDays, th) {
   if (ageDays > th.red) return 'red';
   if (ageDays > th.orange) return 'orange';
@@ -102,9 +111,10 @@ export function loadRows(offices, backlog, th) {
   const rows = targets.map(t => {
     const list = g.get(backlogKey(t.kind, t.office?.id ?? null)) || [];
     const cur = list[0] || null, prev = list[1] || null;
-    const s = summarize(cur, th), p = prev ? summarize(prev, th) : null;
+    const tt = thFor(th, t.office?.id ?? 'inquiries');
+    const s = summarize(cur, tt), p = prev ? summarize(prev, tt) : null;
     return {
-      ...t, cur, prev, ...s,
+      ...t, th: tt, cur, prev, ...s,
       delta: p ? s.total - p.total : null,
       prevDate: prev?.date ?? null,
     };
@@ -115,6 +125,7 @@ export function loadRows(offices, backlog, th) {
 
 /** הסבר קצר במילים למדד העדיפות. */
 export function explainRow(r, th) {
+  th = r.th || th;
   if (!r.cur) return 'עוד לא הוזן עומס';
   if (!r.total) return 'אין ממתינים';
   const parts = [];

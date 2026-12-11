@@ -5,7 +5,7 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.5.0';
+const APP_VERSION = '0.5.1';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -42,7 +42,8 @@ const lastBackup = () => localStorage.getItem('planner.last_backup_at');
 const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => (n ?? 0).toLocaleString('he-IL');
-const th = () => S.settings.age_thresholds;
+// סף ברירת המחדל + ספים לכל משרד ולפניות (L.thFor בוחר את המתאים)
+const th = () => ({ ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} });
 const activeOffices = () => S.offices.filter(o => o.active && !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100) || a.name.localeCompare(b.name, 'he'));
 
 async function loadAll() {
@@ -128,7 +129,7 @@ function backupBanner() {
 function ageBar(r) {
   if (!r.total) return '<div class="agebar empty"></div>';
   return `<div class="agebar" role="img" aria-label="התפלגות לפי חודש כניסה">${r.months.map(m =>
-    `<span class="seg ${L.levelFor(m.age, th())}" style="flex:${m.n}" title="${L.monthLabel(m.ym)}: ${m.n}"></span>`).join('')}</div>`;
+    `<span class="seg ${L.levelFor(m.age, r.th || th())}" style="flex:${m.n}" title="${L.monthLabel(m.ym)}: ${m.n}"></span>`).join('')}</div>`;
 }
 
 function deltaChip(r) {
@@ -435,12 +436,19 @@ function settingsView() {
   <section class="panel">
     <h2>הגדרות</h2>
     <div class="form-grid">
-      <label>כתום מעל (ימים)<input type="number" min="1" id="set-orange" value="${t.orange}"></label>
-      <label>אדום מעל (ימים)<input type="number" min="1" id="set-red" value="${t.red}"></label>
+      <label>ישן, כתום מעל (ימים)<input type="number" min="1" id="set-orange" value="${t.orange}"></label>
+      <label>ישן מאוד, אדום מעל (ימים)<input type="number" min="1" id="set-red" value="${t.red}"></label>
       <label>מחשבים<input type="number" min="1" id="set-computers" value="${S.settings.computers ?? ''}" placeholder="לא הוגדר"></label>
       <label>תזכורת גיבוי אחרי (ימים)<input type="number" min="1" id="set-backup-days" value="${S.settings.backup_reminder_days}"></label>
     </div>
     <label class="check"><input type="checkbox" id="set-daily-dl" ${S.settings.daily_download ? 'checked' : ''}> קובץ גיבוי יומי לתיקיית ההורדות (בפתיחה הראשונה בכל יום)</label>
+    <h3>מה נחשב ישן: סף לכל משרד ולפניות</h3>
+    <p class="muted small">ריק = ברירת המחדל שלמעלה (${t.orange} / ${t.red}). משנים מתי שרוצים, והכול מחושב מחדש, גם בעדכוני עומס קודמים.</p>
+    <table class="th-table"><thead><tr><th></th><th>ישן מעל (ימים)</th><th>ישן מאוד מעל (ימים)</th></tr></thead><tbody>
+      ${[...activeOffices().map(o => [o.id, o.name]), ['inquiries', 'פניות']].map(([id, name]) => { const o = (S.settings.thresholds_by || {})[id] || {}; return `<tr><th>${esc(name)}</th>
+        <td><input type="number" min="1" inputmode="numeric" data-th="${esc(id)}" data-th-f="orange" value="${o.orange ?? ''}" placeholder="${t.orange}"></td>
+        <td><input type="number" min="1" inputmode="numeric" data-th="${esc(id)}" data-th-f="red" value="${o.red ?? ''}" placeholder="${t.red}"></td></tr>`; }).join('')}
+    </tbody></table>
     <h3>חלוקה בין פניות לדוחות</h3>
     <div class="form-grid">
       <label>איך לקבוע כמה עובדים בפניות<select id="set-inq-mode">
@@ -535,13 +543,13 @@ function renderDesktop(app) {
     <section class="panel priority">
       <div class="section-head"><h2>במה לטפל קודם</h2></div>
       ${any ? `<table class="prio">
-        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th>מעל ${th().orange}</th><th>מעל ${th().red}</th><th>עדיפות</th></tr></thead>
+        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th title="מעל הסף הכתום של המשרד">ישנים</th><th title="מעל הסף האדום של המשרד">ישנים מאוד</th><th>עדיפות</th></tr></thead>
         <tbody>${rows.map((r, i) => `<tr class="lvl-${r.cur ? r.level : 'none'}">
           <td>${i + 1}</td><th>${esc(r.name)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
-          <td>${r.cur ? fmt(r.overOrange) : ''}</td><td>${r.cur ? fmt(r.overRed) : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
+          <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
           <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}</td></tr>`).join('')}</tbody></table>
-        <p class="muted small">עדיפות = כמות הממתינים מעל ${th().orange} יום × הגיל שלהם בחודשים.</p>`
+        <p class="muted small">ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
     <section class="panel span3 forecast-panel">${PUI.forecastView({ wide: true })}</section>
@@ -813,7 +821,13 @@ async function onAct(act, el) {
       const n = id => Number($(id, root).value);
       const orange = n('#set-orange'), red = n('#set-red');
       if (!(orange > 0 && red > orange)) return toast('הסף האדום צריך להיות גדול מהכתום', 'err');
-      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
+      const by = {};
+      root.querySelectorAll('input[data-th]').forEach(i => { if (i.value !== '') (by[i.dataset.th] ||= {})[i.dataset.thF] = Number(i.value); });
+      for (const [id, x] of Object.entries(by)) {
+        x.orange ??= orange; x.red ??= red;
+        if (!(x.orange > 0 && x.red > x.orange)) { const nm = id === 'inquiries' ? 'פניות' : S.offices.find(o => o.id === id)?.name; return toast(`${nm}: הסף „ישן מאוד" צריך להיות גדול מ„ישן"`, 'err'); }
+      }
+      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, thresholds_by: by, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
         daily_download: $('#set-daily-dl', root).checked, inquiry_mode: $('#set-inq-mode', root).value,
         inquiry_target_days: n('#set-inq-days') || 14, inquiry_people: Math.max(0, n('#set-inq-people') || 0) });
       S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);

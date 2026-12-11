@@ -113,7 +113,7 @@ table.entry .tot { font-weight: 700; min-width: 3.5rem; }
 .soon p { margin-top: .6rem; max-width: 46ch; margin-inline: auto; }
 
 /* דיאלוג */
-.dlg { border: 0; border-radius: 16px; padding: 1.25rem; max-width: min(520px, 94vw); width: 100%; background: var(--card); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
+.dlg { margin: auto; border: 0; border-radius: 16px; padding: 1.25rem; max-width: min(520px, 94vw); width: 100%; background: var(--card); color: var(--text); box-shadow: 0 20px 60px rgba(0,0,0,.3); }
 .dlg.wide { max-width: min(760px, 94vw); }
 .dlg::backdrop { background: rgba(15,23,42,.45); }
 .dlg-scroll { max-height: 70vh; overflow: auto; }
@@ -271,3 +271,7 @@ label.check { display: flex; gap: .5rem; align-items: center; margin: .6rem 0; f
 label.check input { min-height: auto; width: 1.1rem; height: 1.1rem; }
 .track-sel { min-height: 34px; padding: .2rem .4rem; font-size: .85rem; }
 .welcome code, .panel code { font-size: .8rem; direction: ltr; unicode-bidi: embed; }
+table.th-table { border-collapse: collapse; margin: .3rem 0 .8rem; }
+table.th-table th, table.th-table td { padding: .2rem .4rem; text-align: start; font-size: .9rem; }
+table.th-table thead th { color: var(--muted); font-weight: 600; font-size: .78rem; }
+table.th-table input { width: 5.5rem; }
