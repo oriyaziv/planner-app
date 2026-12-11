@@ -14,10 +14,11 @@ export function makePlanUI(ctx) {
   let cache = null;
   function model() {
     const key = [S.site?.imported_at, S.backlog.length, S.backlog.reduce((m, r) => r.updated_at > m ? r.updated_at : m, ''),
-      JSON.stringify(S.skills.map(s => [s.id, s.topic_ids])), JSON.stringify(S.intake.map(x => [x.id, x.per_week])),
+      JSON.stringify(S.prefs.map(p => [p.id, p.track])), JSON.stringify(S.intake.map(x => [x.id, x.per_week])),
+      S.settings.inquiry_mode, S.settings.inquiry_target_days, S.settings.inquiry_people,
       S.offices.map(o => o.id + o.active + o.site_id).join(), JSON.stringify(S.settings.age_thresholds)].join('|');
     if (cache?.key !== key) {
-      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, skills: S.skills, settings: S.settings, intake: S.intake });
+      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, prefs: S.prefs, settings: S.settings, intake: S.intake });
       cache = { key, m, base: F.simulate(m, null), sims: new Map() };
     }
     return cache;
@@ -67,7 +68,8 @@ export function makePlanUI(ctx) {
     const ps = livePlans();
     return `<div class="planbar">
       <label class="small muted">תוכנית
-        <select id="plan-sel"><option value="">ברירת מחדל (משרד ★)</option>${ps.map(p => `<option value="${esc(p.id)}" ${p.id === S.planId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+        <select id="plan-sel"><option value="">ברירת מחדל (מסלול + משרד ★)</option>${ps.map(p => `<option value="${esc(p.id)}" ${p.id === S.planId ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      <button class="btn sm primary" data-act="plan-suggest" title="שיבוץ מוצע ל-${BOARD_DAYS} ימי העבודה הקרובים, עם הסבר לכל עובד">✨ הצעת שיבוץ</button>
       <button class="btn sm" data-act="plan-new" title="תוכנית חדשה, מועתקת מהתוכנית הנוכחית">＋ חדשה</button>
       ${activePlan() ? '<button class="btn sm ghost" data-act="plan-rename">שינוי שם</button><button class="btn sm ghost" data-act="plan-reset">איפוס</button><button class="btn sm ghost" data-act="plan-delete">מחיקה</button>' : ''}
     </div>`;
@@ -87,17 +89,35 @@ export function makePlanUI(ctx) {
     const rows = [...sim.byKey.values()].filter(r => r.start || r.intakeWeek || r.perWeek)
       .sort((a, b) => (a.emptyDay ?? '9999').localeCompare(b.emptyDay ?? '9999') * -1 || b.start - a.start);
     const tgt = key => m.targets.find(t => t.key === key);
+    const wd = m.workDays.length || 5;
     const intakeInput = r => {
       const t = tgt(r.key);
+      if (r.kind === 'inquiries') {
+        const d = v => v == null ? '' : Math.round(v / wd * 10) / 10;
+        return `<label class="intake">נכנסות ביום <input type="number" min="0" step="any" inputmode="decimal" data-intake="${esc(r.key)}" data-per="day" value="${d(t.intakeManual)}" placeholder="${d(t.intakeEst) || '0'}"></label>`;
+      }
       return `<label class="intake">כניסה בשבוע <input type="number" min="0" inputmode="numeric" data-intake="${esc(r.key)}" value="${t.intakeManual ?? ''}" placeholder="${t.intakeEst ?? '0'}"></label>`;
+    };
+    const inqBox = r => {
+      const need = F.inquiryNeed(m, r.start, r.intakeWeek);
+      const wait = F.waitDays(m, r.start, r.perDay);
+      const avgRate = (() => { const a = m.emps.filter(e => e.track === 'inquiries'); return a.length ? a.reduce((x, e) => x + e.arrival * e.rateFor('inquiries'), 0) / a.length : m.fallback.inquiries; })();
+      const needPeople = need.mode === 'fixed' ? need.people : Math.ceil(need.cap / Math.max(1, avgRate));
+      const ok = need.mode === 'fixed' ? r.avgPeople >= need.people : wait != null && wait <= need.targetDays;
+      return `<div class="inq-box ${ok ? 'ok' : 'bad'}">
+        <div>נכנסות <b>~${fmt(Math.round(need.intakeDay))}</b> ביום · יורדות <b>~${fmt(Math.round(r.perDay))}</b> ביום (${r.avgPeople} עובדים)</div>
+        <div>פנייה שנוצרת היום תטופל בעוד <b>${wait == null ? '—' : `~${fmt(wait)} ימים`}</b>${need.mode === 'target' ? ` · היעד: ${need.targetDays} ימים` : ''}</div>
+        <div class="small">${need.mode === 'target' ? `כדי לעמוד ביעד צריך ~${needPeople} עובדים בפניות ביום` : `נקבע: ${need.people} עובדים בפניות ביום`}${ok ? ' ✓' : ''}</div>
+      </div>`;
     };
     const cards = rows.map(r => {
       const b = base.byKey.get(r.key);
       const changed = plan && b.emptyDay !== r.emptyDay;
       return `<article class="fcard ${r.emptyDay ? '' : 'noempty'}">
-        <div class="fc-head"><h3>${esc(r.name)}</h3><span class="muted small">${fmt(r.start)} ממתינים</span></div>
+        <div class="fc-head"><h3>${esc(r.name)}</h3><span class="muted small">${fmt(r.start)} ממתינים${r.kind === 'reports' && tgt(r.key).treat ? ` (${fmt(tgt(r.key).pool)} במאגר · ${fmt(tgt(r.key).treat)} בטיפול)` : ''}</span></div>
         <div class="fc-main">יתרוקן: <b>${emptyText(m, r)}</b>${changed ? `<div class="small was">בלי התוכנית: ${b.emptyDay ? L.dayLabel(b.emptyDay) : 'לא מתרוקן'}</div>` : ''}</div>
         <div class="small">${oldText(m, r)}</div>
+        ${r.kind === 'inquiries' ? inqBox(r) : ''}
         ${chart(r, plan ? b : null)}
         <div class="small muted">קצב ~${fmt(r.perWeek)} בשבוע · ${r.avgPeople} עובדים ביום בממוצע</div>
         ${intakeInput(r)}
@@ -108,21 +128,28 @@ export function makePlanUI(ctx) {
       <div class="compare"><h3>השוואת תוכניות: מתי כל משרד יתרוקן</h3><div class="team-table-wrap"><table class="team-table">
         <thead><tr><th>משרד</th><th>ברירת מחדל</th>${ps.map(p => `<th>${esc(p.name)}</th>`).join('')}</tr></thead>
         <tbody>${rows.map(r => `<tr><th>${esc(r.name)}</th><td>${base.byKey.get(r.key).emptyDay ? L.dayLabel(base.byKey.get(r.key).emptyDay) : '—'}</td>${ps.map(p => { const x = simFor(p).byKey.get(r.key); return `<td>${x?.emptyDay ? L.dayLabel(x.emptyDay) : '—'}</td>`; }).join('')}</tr>`).join('')}</tbody></table></div></div>` : '';
+    const W = wide ? 6 : 4;
+    const weeks = (rows[0]?.weeks || []).slice(0, W);
+    const weekly = weeks.length ? `<div class="weekly"><h3>תכנון שבועי: כמה יטופלו ומה יישאר</h3><div class="team-table-wrap"><table class="team-table wk">
+      <thead><tr><th></th>${weeks.map(w => `<th>שבוע ${esc(shortDay(w.start).split(' ')[1])}</th>`).join('')}</tr></thead>
+      <tbody>${rows.map(r => `<tr><th>${esc(r.name)}</th>${r.weeks.slice(0, W).map(w => `<td title="${w.people} עובדים ביום · נכנסו ~${fmt(w.intake)}"><b>${fmt(w.done)}</b><span class="muted"> / ${fmt(w.remaining)}</span></td>`).join('')}</tr>`).join('')}</tbody>
+      </table></div><p class="muted small">בכל שבוע: <b>יטופלו</b> / יישארו בסוף השבוע. מעבר עם העכבר מראה כמה עובדים וכמה נכנסו.</p></div>` : '';
     return `${wide ? '<div class="section-head"><h2>תחזית: מתי כל משרד יתרוקן</h2></div>' : ''}
       ${planBar()}${assumptions(m)}
       <div class="fgrid">${cards || '<p class="muted">אין עומס להציג. מזינים עומס בלשונית „עומס".</p>'}</div>
-      <p class="muted small">„כניסה בשבוע": כמה חדשים נכנסים. ריק = הערכה מההפרש בין שני העדכונים האחרונים ומהתפוקה באתר (המספר האפור).</p>
-      ${compare}`;
+      <p class="muted small">„כניסה": כמה חדשים נכנסים. ריק = הערכה מההפרש בין שני העדכונים האחרונים ומהתפוקה באתר (המספר האפור).</p>
+      ${weekly}${compare}`;
   }
 
   /* ---------- לוח תכנון ---------- */
   function optionsFor(e, cur) {
-    const keys = [cur, e.defaultKey, ...e.myOffices, ...e.canWork, 'inquiries'];
+    const keys = [cur, e.defaultKey, ...e.myOffices, 'inquiries'];
     const seen = new Set(), out = [];
     for (const k of keys) if (k && !seen.has(k) && (k === 'inquiries' || k === 'other' || S.offices.some(o => o.id === k && o.active))) { seen.add(k); out.push(k); }
     return out;
   }
-  const qualifies = (e, k) => k === 'other' || e.canWork.has(k) || e.myOffices.has(k) || e.defaultKey === k || !S.skills.some(s => s.id === k && s.topic_ids?.length);
+  const noteOf = (plan, d, e) => plan?.notes?.[d]?.[e.id] || '';
+  const mine = (e, k) => k === 'inquiries' || k === 'other' || e.myOffices.includes(k);
   const allKeys = () => [...S.offices.filter(o => o.active && !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100)).map(o => o.id), 'inquiries', 'other'];
 
   function staffRow(m, plan, day) {
@@ -153,8 +180,11 @@ export function makePlanUI(ctx) {
       if (F.workingWeight(m, e, d) !== 1) return '<td class="off"></td>';
       const cur = F.assignmentOf(m, plan, e, d);
       const ovr = plan?.days?.[d]?.[e.id] != null;
-      return `<td class="${ovr ? 'ovr' : ''} ${qualifies(e, cur) ? '' : 'unq'}"><select data-assign="${d}|${e.id}" aria-label="${esc(e.name)} ${d}">${keys.map(k => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(nameOf(k))}${k === e.defaultKey ? ' ★' : ''}${qualifies(e, k) ? '' : ' ⚠'}</option>`).join('')}</select></td>`;
+      const note = noteOf(plan, d, e);
+      const ks = [...keys.filter(k => mine(e, k)), ...keys.filter(k => !mine(e, k))];
+      return `<td class="${ovr ? 'ovr' : ''} ${mine(e, cur) ? '' : 'unq'}" ${note ? `title="${esc(note)}"` : ''}><select data-assign="${d}|${e.id}" aria-label="${esc(e.name)} ${d}">${ks.map(k => `<option value="${esc(k)}" ${k === cur ? 'selected' : ''}>${esc(nameOf(k))}${k === e.defaultKey ? ' ★' : ''}${mine(e, k) ? '' : ' (לא שלו)'}</option>`).join('')}</select></td>`;
     };
+    const trk = e => e.track === 'inquiries' ? '<span class="tag inq">פניות</span>' : '';
     const staff = days.map(d => staffRow(m, plan, d));
     return `
       <div class="section-head"><h2>לוח תכנון: ${BOARD_DAYS} ימי העבודה הקרובים</h2>
@@ -162,13 +192,13 @@ export function makePlanUI(ctx) {
       ${planBar()}
       <div class="changes">${changesSummary(m, plan)}</div>
       <div class="board-wrap"><table class="board">
-        <thead><tr><th class="sticky">עובד</th>${days.map((d, i) => `<th class="dayh ${staff[i].over ? 'over' : ''} ${d === S.planDay ? 'sel' : ''}" data-day="${d}" title="בחירת היום לשליחה בוואטסאפ">${shortDay(d)}</th>`).join('')}</tr></thead>
-        <tbody>${emps.map(e => `<tr><th class="sticky">${esc(e.name)}</th>${days.map(d => cell(e, d)).join('')}</tr>`).join('')}</tbody>
+        <thead><tr><th class="sticky">עובד</th>${days.map((d, i) => `<th class="dayh ${staff[i].over ? 'over' : ''} ${d === S.planDay ? 'sel' : ''}" data-day="${d}" title="בחירת היום לשליחה בוואטסאפ">${shortDay(d)}</th>`).join('')}<th class="exp" title="כמות צפויה ב-${BOARD_DAYS} הימים, לפי השיבוץ, הקצב האישי ואחוז ההגעה">צפי</th></tr></thead>
+        <tbody>${emps.map(e => `<tr><th class="sticky">${esc(e.name)} ${trk(e)}</th>${days.map(d => cell(e, d)).join('')}<td class="exp">${fmt(F.expectedOutput(m, plan, e, days))}</td></tr>`).join('')}</tbody>
         <tfoot>
-          ${keys.filter(k => k !== 'other').map(k => `<tr><th class="sticky">${esc(nameOf(k))}</th>${staff.map(s => `<td>${s.st.by[k]?.length || ''}</td>`).join('')}</tr>`).join('')}
-          <tr class="tot"><th class="sticky">סה״כ עובדים${S.settings.computers ? ` (${S.settings.computers} מחשבים)` : ''}</th>${staff.map(s => `<td class="${s.over ? 'over' : ''}">${s.st.total}${s.over ? ' ⚠' : ''}</td>`).join('')}</tr>
+          ${keys.filter(k => k !== 'other').map(k => `<tr><th class="sticky">${esc(nameOf(k))}</th>${staff.map(s => `<td>${s.st.by[k]?.length || ''}</td>`).join('')}<td></td></tr>`).join('')}
+          <tr class="tot"><th class="sticky">סה״כ עובדים${S.settings.computers ? ` (${S.settings.computers} מחשבים)` : ''}</th>${staff.map(s => `<td class="${s.over ? 'over' : ''}">${s.st.total}${s.over ? ' ⚠' : ''}</td>`).join('')}<td></td></tr>
         </tfoot></table></div>
-      <p class="muted small">★ משרד קבוע · משבצת מודגשת = שונתה בתוכנית · ⚠ = לא עבר את ההדרכות הנדרשות למשרד (לפי המיפוי בהגדרות).</p>`;
+      <p class="muted small">★ ברירת המחדל של העובד (מסלול + המשרד הראשי שלו באתר) · משבצת מודגשת = שונתה בתוכנית · בהצעת שיבוץ: מעבר עם העכבר על משבצת מראה למה · כתום = משרד שאינו אחד משני המשרדים שלו · „צפי" = כמה הוא צפוי להוציא ב-${BOARD_DAYS} הימים.</p>`;
   }
 
   function phonePlanView() {
@@ -188,8 +218,10 @@ export function makePlanUI(ctx) {
       <div class="emp-list">${emps.map(e => {
         const cur = F.assignmentOf(m, plan, e, d);
         const opts = optionsFor(e, cur);
-        return `<div class="emp-row"><div class="en">${esc(e.name)}</div>
-          <div class="opts">${opts.map(k => `<button class="ochip ${k === cur ? 'on' : ''} ${qualifies(e, k) ? '' : 'unq'}" data-assign-btn="${d}|${e.id}|${esc(k)}">${esc(nameOf(k))}${k === e.defaultKey ? ' ★' : ''}</button>`).join('')}
+        const note = noteOf(plan, d, e);
+        return `<div class="emp-row"><div class="en">${esc(e.name)} ${e.track === 'inquiries' ? '<span class="tag inq">פניות</span>' : ''}</div>
+          ${note ? `<div class="why-line">💡 ${esc(note)}</div>` : ''}
+          <div class="opts">${opts.map(k => `<button class="ochip ${k === cur ? 'on' : ''} ${mine(e, k) ? '' : 'unq'}" data-assign-btn="${d}|${e.id}|${esc(k)}">${esc(nameOf(k))}${k === e.defaultKey ? ' ★' : ''}</button>`).join('')}
             <select class="more-sel" data-assign="${d}|${e.id}" aria-label="משרד אחר"><option value="">עוד…</option>${keys.filter(k => !opts.includes(k)).map(k => `<option value="${esc(k)}">${esc(nameOf(k))}</option>`).join('')}</select></div></div>`;
       }).join('') || '<p class="muted">אף עובד לא מתוכנן ליום הזה.</p>'}</div>
       <div class="btn-row"><button class="btn" data-act="plan-wa">📋 שיבוץ ${shortDay(d)} לוואטסאפ</button><button class="btn" data-act="plan-csv">⬇ אקסל</button></div>
@@ -214,7 +246,9 @@ export function makePlanUI(ctx) {
     const days = { ...p.days, [day]: { ...(p.days[day] || {}) } };
     if (key === e.defaultKey) delete days[day][e.id]; else days[day][e.id] = key;
     if (!Object.keys(days[day]).length) delete days[day];
-    const saved = await db.put('plans', { ...p, days });
+    let notes = p.notes;
+    if (notes?.[day]?.[e.id]) { notes = { ...notes, [day]: { ...notes[day] } }; notes[day][e.id] = 'שונה ידנית'; }
+    const saved = await db.put('plans', { ...p, days, ...(notes ? { notes } : {}) });
     S.plans = [...S.plans.filter(x => x.id !== saved.id), saved];
     ctx.render();
   }
@@ -226,16 +260,25 @@ export function makePlanUI(ctx) {
         const n = livePlans().length + 1;
         const name = prompt('שם התוכנית', `תוכנית ${['א׳', 'ב׳', 'ג׳', 'ד׳', 'ה׳', 'ו׳'][n - 1] || n}`);
         if (!name) return true;
-        const np = await db.put('plans', { id: 'plan-' + Date.now().toString(36), name: name.trim(), created_at: db.nowIso(), days: JSON.parse(JSON.stringify(p?.days || {})) });
+        const np = await db.put('plans', { id: 'plan-' + Date.now().toString(36), name: name.trim(), created_at: db.nowIso(), days: JSON.parse(JSON.stringify(p?.days || {})), notes: JSON.parse(JSON.stringify(p?.notes || {})) });
         S.plans.push(np); S.planId = np.id; localStorage.setItem('planner.plan', np.id); ctx.render(); return true;
+      }
+      case 'plan-suggest': {
+        const { m } = model();
+        const days = boardDays();
+        const sp = F.suggest(m, days, nameOf);
+        const d0 = L.dayLabel(days[0]).slice(0, -3);
+        const np = await db.put('plans', { id: 'plan-' + Date.now().toString(36), name: `הצעה ${d0}`, created_at: db.nowIso(), suggested: true, days: sp.days, notes: sp.notes });
+        S.plans.push(np); S.planId = np.id; localStorage.setItem('planner.plan', np.id);
+        ctx.toast('נוצרה הצעת שיבוץ. אפשר לשנות כל משבצת', 'ok'); ctx.render(); return true;
       }
       case 'plan-rename': {
         const name = prompt('שם חדש', p.name); if (!name) return true;
         const np = await db.put('plans', { ...p, name: name.trim() }); S.plans = [...S.plans.filter(x => x.id !== np.id), np]; ctx.render(); return true;
       }
       case 'plan-reset': {
-        if (!confirm(`לבטל את כל השינויים ב„${p.name}" ולחזור למשרד הקבוע?`)) return true;
-        const np = await db.put('plans', { ...p, days: {} }); S.plans = [...S.plans.filter(x => x.id !== np.id), np]; ctx.render(); return true;
+        if (!confirm(`לבטל את כל השינויים ב„${p.name}" ולחזור לברירת המחדל?`)) return true;
+        const np = await db.put('plans', { ...p, days: {}, notes: {} }); S.plans = [...S.plans.filter(x => x.id !== np.id), np]; ctx.render(); return true;
       }
       case 'plan-delete': {
         if (!confirm(`למחוק את „${p.name}"?`)) return true;
@@ -264,8 +307,14 @@ export function makePlanUI(ctx) {
       const t = e.target;
       if (t.id === 'plan-sel') { S.planId = t.value || null; t.value ? localStorage.setItem('planner.plan', t.value) : localStorage.removeItem('planner.plan'); ctx.render(); }
       else if (t.dataset.assign && t.value) { const [d, id] = t.dataset.assign.split('|'); await setAssign(d, id, t.value); }
+      else if (t.dataset.track !== undefined) {
+        const rec = await db.put('emp_prefs', { id: String(t.dataset.track), track: t.value || null });
+        S.prefs = [...S.prefs.filter(x => x.id !== rec.id), rec];
+        ctx.toast('המסלול נשמר', 'ok'); ctx.render();
+      }
       else if (t.dataset.intake !== undefined) {
-        const v = t.value === '' ? null : Math.max(0, Number(t.value));
+        let v = t.value === '' ? null : Math.max(0, Number(t.value));
+        if (v !== null && t.dataset.per === 'day') v = Math.round(v * (S.settings.work_days?.length || 5));
         const rec = await db.put('intake', { id: t.dataset.intake, per_week: v, deleted: v === null });
         S.intake = [...S.intake.filter(x => x.id !== rec.id), rec].filter(x => !x.deleted);
         ctx.render();
@@ -279,5 +328,6 @@ export function makePlanUI(ctx) {
     });
   }
 
-  return { forecastView, boardView, phonePlanView, onAct, bind, nameOf };
+  const modelOrNull = () => S.site ? model().m : null;
+  return { forecastView, boardView, phonePlanView, onAct, bind, nameOf, modelOrNull };
 }

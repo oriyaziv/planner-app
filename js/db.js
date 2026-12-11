@@ -2,12 +2,12 @@
 // כל רשומה נושאת updated_at, כדי שמיזוג גיבויים יבחר את הגרסה החדשה יותר.
 
 const DB_NAME = 'planner';
-const DB_VERSION = 2;
-export const STORES = ['offices', 'backlog', 'intake', 'office_skills', 'site_snapshot', 'plans', 'settings'];
+const DB_VERSION = 3;
+export const STORES = ['offices', 'backlog', 'intake', 'office_skills', 'emp_prefs', 'site_snapshot', 'plans', 'settings'];
 // מאגרים מקומיים בלבד, שלא נכנסים לקובץ הגיבוי: גיבויים אוטומטיים במכשיר והגדרות המכשיר (כמו תיקיית הגיבוי)
 export const LOCAL_STORES = ['auto_backups', 'meta'];
 const KEYS = {
-  offices: 'id', backlog: 'id', intake: 'id', office_skills: 'id',
+  offices: 'id', backlog: 'id', intake: 'id', office_skills: 'id', emp_prefs: 'id',
   site_snapshot: 'id', plans: 'id', settings: 'id', auto_backups: 'id', meta: 'id',
 };
 

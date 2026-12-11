@@ -58,11 +58,20 @@ export function levelFor(ageDays, th) {
  * עדיפות = סכום, על כל חודש שעבר את הסף הכתום, של כמות × גיל בחודשים.
  * כך 100 דוחות בני 4 חודשים שווים 400 נקודות, ו-100 דוחות בני חודשיים (מתחת לסף) שווים 0.
  */
+/** דוחות לפי חודש כניסה: במאגר (months) + בטיפול (treat). */
+export function snapMonths(snap) {
+  const out = {};
+  for (const src of [snap?.months, snap?.treat]) for (const [ym, n] of Object.entries(src || {})) if (Number(n) > 0) out[ym] = (out[ym] || 0) + Number(n);
+  return out;
+}
+const sumOf = o => Object.values(o || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+export function snapTotal(snap) { return sumOf(snap?.months) + sumOf(snap?.treat); }
+
 export function summarize(snap, th) {
-  const empty = { total: 0, oldestMonth: null, oldestAge: 0, overOrange: 0, overRed: 0, level: 'green', score: 0, months: [] };
+  const empty = { total: 0, pool: 0, treat: 0, oldestMonth: null, oldestAge: 0, overOrange: 0, overRed: 0, level: 'green', score: 0, months: [] };
   if (!snap) return empty;
   const ref = snap.date;
-  const months = Object.entries(snap.months || {})
+  const months = Object.entries(snapMonths(snap))
     .filter(([, n]) => Number(n) > 0)
     .map(([ym, n]) => ({ ym, n: Number(n), age: monthAgeDays(ym, ref) }))
     .sort((a, b) => a.ym.localeCompare(b.ym));
@@ -75,7 +84,7 @@ export function summarize(snap, th) {
   }
   const oldest = months[0];
   return {
-    total, oldestMonth: oldest.ym, oldestAge: oldest.age, overOrange, overRed,
+    total, pool: sumOf(snap.months), treat: sumOf(snap.treat), oldestMonth: oldest.ym, oldestAge: oldest.age, overOrange, overRed,
     level: levelFor(oldest.age, th), score: Math.round(score), months,
   };
 }
@@ -122,7 +131,7 @@ export function monthColumns(backlog, refDay, minMonths = 4) {
   const g = groupSnapshots(backlog);
   for (const list of g.values()) {
     const snap = list[0];
-    for (const [ym, n] of Object.entries(snap.months || {})) if (Number(n) > 0 && ym < first) first = ym;
+    for (const [ym, n] of Object.entries(snapMonths(snap))) if (Number(n) > 0 && ym < first) first = ym;
   }
   const out = [];
   for (let ym = first; ym <= cur; ym = addMonths(ym, 1)) out.push(ym);
@@ -154,7 +163,7 @@ export function planMerge(local, incoming, stores) {
 }
 
 export const STORE_LABELS = {
-  offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא',
+  offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא', emp_prefs: 'הגדרות עובדים',
   site_snapshot: 'נתוני אתר', plans: 'תוכניות', settings: 'הגדרות',
 };
 

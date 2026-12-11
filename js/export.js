@@ -41,9 +41,9 @@ export function toCsv(rep) {
   const t = rep.thresholds;
   const out = [];
   out.push(csvLine([`עומס נכון ל-${L.dayLabel(rep.date)}`]));
-  out.push(csvLine(['דירוג', 'משרד', 'סוג', 'ממתינים', 'שינוי מהעדכון הקודם', 'חודש הכניסה הישן ביותר', 'גיל הישן ביותר (ימים)', `מעל ${t.orange} יום`, `מעל ${t.red} יום`, 'מדד עדיפות']));
+  out.push(csvLine(['דירוג', 'משרד', 'סוג', 'ממתינים', 'במאגר', 'בטיפול', 'שינוי מהעדכון הקודם', 'חודש הכניסה הישן ביותר', 'גיל הישן ביותר (ימים)', `מעל ${t.orange} יום`, `מעל ${t.red} יום`, 'מדד עדיפות']));
   rep.rows.forEach((r, i) => out.push(csvLine([
-    i + 1, r.name, r.kind === 'inquiries' ? 'פניות' : 'דוחות', r.total, r.delta ?? '',
+    i + 1, r.name, r.kind === 'inquiries' ? 'פניות' : 'דוחות', r.total, r.kind === 'inquiries' ? '' : r.pool, r.kind === 'inquiries' ? '' : r.treat, r.delta ?? '',
     r.oldestMonth ? L.monthLabel(r.oldestMonth) : '', r.oldestAge, r.overOrange, r.overRed, r.score,
   ])));
   out.push('');
@@ -75,9 +75,9 @@ export function toMarkdown(rep) {
     L1.push(`- שינוי מאז ${L.dayLabel(rep.prev.date)}: דוחות ${signed(cur.reports - rep.prev.reports)}, פניות ${signed(cur.inquiries - rep.prev.inquiries)}`);
   }
   L1.push('', '## במה לטפל קודם');
-  L1.push(`| # | משרד | ממתינים | שינוי | הישן ביותר | מעל ${t.orange} | מעל ${t.red} |`);
-  L1.push('|---|---|---|---|---|---|---|');
-  rep.rows.forEach((r, i) => L1.push(`| ${i + 1} | ${r.name} | ${r.total} | ${r.delta == null ? '' : signed(r.delta)} | ${r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} (${r.oldestAge} יום)` : ''} | ${r.overOrange} | ${r.overRed} |`));
+  L1.push(`| # | משרד | ממתינים | במאגר / בטיפול | שינוי | הישן ביותר | מעל ${t.orange} | מעל ${t.red} |`);
+  L1.push('|---|---|---|---|---|---|---|---|');
+  rep.rows.forEach((r, i) => L1.push(`| ${i + 1} | ${r.name} | ${r.total} | ${r.kind === 'inquiries' ? '' : `${r.pool} / ${r.treat}`} | ${r.delta == null ? '' : signed(r.delta)} | ${r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} (${r.oldestAge} יום)` : ''} | ${r.overOrange} | ${r.overRed} |`));
   L1.push('', '## ממתינים לפי חודש כניסה');
   L1.push(`| משרד | ${rep.months.map(ym => L.monthLabel(ym, true)).join(' | ')} | סה״כ |`);
   L1.push(`|---|${rep.months.map(() => '---').join('|')}|---|`);
@@ -98,7 +98,7 @@ export function toJson(rep) {
   return JSON.stringify({
     date: rep.date, thresholds: rep.thresholds, totals: rep.totals,
     offices: rep.rows.map((r, i) => ({
-      rank: i + 1, name: r.name, kind: r.kind, total: r.total, change: r.delta,
+      rank: i + 1, name: r.name, kind: r.kind, total: r.total, in_pool: r.pool, in_treatment: r.treat, change: r.delta,
       oldest_month: r.oldestMonth, oldest_age_days: r.oldestAge,
       over_orange: r.overOrange, over_red: r.overRed, priority: r.score,
       by_entry_month: Object.fromEntries(r.months.map(m => [m.ym, m.n])),

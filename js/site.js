@@ -123,8 +123,8 @@ export function arrivalRate(ix, empId) {
   return came + missed ? { rate: came / (came + missed), came, missed } : null;
 }
 
-/** כרטיס עובד מלא לתצוגה. offices: המשרדים המקומיים (לתרגום city_id לשם). skills: מיפוי משרד↔נושא. */
-export function employeeCard(ix, e, offices, skills) {
+/** כרטיס עובד מלא לתצוגה. */
+export function employeeCard(ix, e) {
   const topics = (ix.topicsOf.get(e.id) || []).map(t => ({ ...t, name: ix.topic.get(t.topic_id)?.name ?? '?' }))
     .sort((a, b) => Number(b.proficient) - Number(a.proficient) || a.name.localeCompare(b.name, 'he'));
   const cities = (ix.citiesOf.get(e.id) || []).map(c => ({ ...c, name: ix.city.get(c.city_id)?.name ?? '?' }))
@@ -134,14 +134,9 @@ export function employeeCard(ix, e, offices, skills) {
     const [kind, city] = k.split('|');
     return { kind, name: kind === 'inquiries' ? 'פניות' : (ix.city.get(Number(city))?.name ?? '?'), ...v };
   }).sort((a, b) => b.days - a.days);
-  const known = new Set(topics.map(t => t.topic_id));
-  const canWork = skills
-    .filter(s => s.topic_ids?.length && s.topic_ids.every(t => known.has(t)))
-    .map(s => s.id === 'inquiries' ? 'פניות' : offices.find(o => o.id === s.id)?.name)
-    .filter(Boolean);
   return {
     id: e.id, name: e.name, active: e.active, groups: ix.groupsOf.get(e.id) || [],
-    topics, cities, outputs, upcoming: upcomingDays(ix, e.id), arrival: arrivalRate(ix, e.id), canWork,
+    topics, cities, outputs, upcoming: upcomingDays(ix, e.id), arrival: arrivalRate(ix, e.id),
     defaultOffice: cities.find(c => c.is_default)?.name ?? null,
   };
 }

@@ -252,3 +252,22 @@ table.board .over, table.board tfoot td.over { color: var(--red); }
 .more-sel { min-height: 40px; font-size: .9rem; max-width: 110px; }
 body.phone .sticky-sum { position: sticky; bottom: calc(70px + env(safe-area-inset-bottom)); background: var(--bg); padding: .5rem 0; margin: 0; border-top: 1px solid var(--border); }
 .panel h3 { font-size: 1rem; margin: .8rem 0 .3rem; }
+
+/* v0.5: במאגר/בטיפול, מסלולים, פניות, הצעה יומית, תכנון שבועי */
+table.entry .subl { font-size: .75rem; font-weight: 400; color: var(--muted); }
+table.entry tr.first > * { border-bottom-style: dashed; }
+table.entry tr.sub .sticky { padding-inline-start: 1.2rem; }
+table.entry tr.sub > * { border-bottom-width: 2px; }
+.tag.inq { background: var(--orange-soft); color: var(--orange); }
+.inq-box { border-radius: 10px; padding: .45rem .6rem; margin: .4rem 0; font-size: .9rem; border: 1px solid var(--border); background: var(--card2); }
+.inq-box.ok { border-color: var(--green); } .inq-box.bad { border-color: var(--orange); }
+.why-line { font-size: .78rem; color: var(--muted); margin: .1rem 0 .3rem; }
+table.board td { position: relative; }
+table.board td .why { position: absolute; inset-inline-end: 2px; top: 1px; font-size: .6rem; font-style: normal; pointer-events: none; }
+table.board .exp { font-weight: 700; text-align: center; color: var(--muted); }
+.weekly { margin-top: 1rem; }
+table.wk td { text-align: center; white-space: nowrap; }
+label.check { display: flex; gap: .5rem; align-items: center; margin: .6rem 0; font-size: .9rem; }
+label.check input { min-height: auto; width: 1.1rem; height: 1.1rem; }
+.track-sel { min-height: 34px; padding: .2rem .4rem; font-size: .85rem; }
+.welcome code, .panel code { font-size: .8rem; direction: ltr; unicode-bidi: embed; }

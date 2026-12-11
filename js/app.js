@@ -5,13 +5,17 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.4.0';
+const APP_VERSION = '0.5.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
   work_days: [0, 1, 2, 3, 4], // א׳–ה׳
   computers: null, // מגיע מקובץ הפתיחה או מנתוני האתר
   backup_reminder_days: 1,
+  daily_download: true,          // קובץ גיבוי יומי לתיקיית ההורדות
+  inquiry_mode: 'target',        // 'target' = יעד ימים לפנייה, 'fixed' = מספר עובדים קבוע
+  inquiry_target_days: 14,       // פנייה מטופלת תוך X ימים מיום יצירתה
+  inquiry_people: 3,
 };
 const TABS = [
   { id: 'load', label: 'עומס', icon: '📊' },
@@ -23,7 +27,7 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
-  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, skills: [], plans: [], intake: [], teamQuery: '',
+  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
@@ -47,7 +51,7 @@ async function loadAll() {
   S.settings = { ...DEFAULT_SETTINGS, ...(st || {}), age_thresholds: { ...DEFAULT_SETTINGS.age_thresholds, ...(st?.age_thresholds || {}) } };
   S.site = (await db.all('site_snapshot'))[0] || null;
   S.siteIx = S.site?.data ? SITE.indexSite(S.site.data) : null;
-  S.skills = (await db.all('office_skills')).filter(x => !x.deleted);
+  S.prefs = (await db.all('emp_prefs')).filter(x => !x.deleted);
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
 }
 
@@ -102,6 +106,14 @@ function statusLine() {
     <span class="stat ${bd === null || bd > S.settings.backup_reminder_days ? 'warn' : ''}"><span class="k">גיבוי</span> ${lb ? L.dayLabel(lb.slice(0, 10)) : 'אף פעם'}</span>`;
 }
 
+function siteBanner() {
+  if (!S.site) return '';
+  const d = L.daysSince(S.site.imported_at);
+  if (d === null || d < 7) return '';
+  return `<div class="banner warn">נתוני האתר בני ${d} ימים. כדאי לטעון קובץ »ייצוא לתכנון« חדש כדי שהשיבוץ והתחזית יהיו מעודכנים.
+    <button class="btn sm" data-act="open-file">⬆ טעינה</button></div>`;
+}
+
 function backupBanner() {
   if (S.folderPerm === 'prompt') return `<div class="banner warn">הגיבוי האוטומטי לתיקייה „${esc(S.folder)}" מחכה לאישור שלך (הדפדפן מבקש אישור מחדש מדי פעם).
     <button class="btn sm" data-act="folder-allow">אישור וגיבוי</button></div>`;
@@ -136,7 +148,7 @@ function loadCard(r, rank) {
       ${deltaChip(r)}
     </div>
     <div class="lc-body">
-      <div class="big"><b>${r.cur ? fmt(r.total) : '—'}</b><small>ממתינים</small></div>
+      <div class="big"><b>${r.cur ? fmt(r.total) : '—'}</b><small>${r.kind === 'reports' && r.treat ? `${fmt(r.pool)} במאגר · ${fmt(r.treat)} בטיפול` : 'ממתינים'}</small></div>
       <div class="big"><b class="lvl-text">${r.cur ? oldest : '—'}</b><small>הישן ביותר</small></div>
     </div>
     ${ageBar(r)}
@@ -154,14 +166,17 @@ function legend() {
 function newDraft() {
   const date = L.todayStr();
   const g = L.groupSnapshots(S.backlog);
-  const cells = {};
+  // cells: "במאגר" (ולפניות: כל הפתוחות). treat: "בטיפול" (משרדים בלבד).
+  const cells = {}, treat = {};
   const targets = [...activeOffices().map(o => ({ kind: 'reports', id: o.id })), { kind: 'inquiries', id: null }];
   for (const t of targets) {
     const k = L.backlogKey(t.kind, t.id);
     const last = (g.get(k) || [])[0];
     cells[k] = { ...(last?.months || {}) };
+    if (t.kind === 'reports') treat[k] = { ...(last?.treat || {}) };
   }
-  return { date, cells, orig: JSON.parse(JSON.stringify(cells)), extra: 0 };
+  const copy = x => JSON.parse(JSON.stringify(x));
+  return { date, cells, treat, orig: { cells: copy(cells), treat: copy(treat) }, extra: 0 };
 }
 
 function draftMonths() {
@@ -173,14 +188,20 @@ function draftMonths() {
 function entryTable() {
   const d = S.draft;
   const months = draftMonths();
-  const rows = [...activeOffices().map(o => ({ k: L.backlogKey('reports', o.id), name: o.name })), { k: L.backlogKey('inquiries', null), name: 'פניות', sep: true }];
-  const cell = (k, ym) => {
-    const v = d.cells[k]?.[ym];
-    const o = d.orig[k]?.[ym];
+  const rows = [
+    ...activeOffices().flatMap(o => [
+      { k: L.backlogKey('reports', o.id), f: 'cells', name: o.name, sub: 'במאגר', first: true },
+      { k: L.backlogKey('reports', o.id), f: 'treat', name: '', sub: 'בטיפול' },
+    ]),
+    { k: L.backlogKey('inquiries', null), f: 'cells', name: 'פניות', sub: 'פתוחות', sep: true, first: true },
+  ];
+  const cell = (k, f, ym) => {
+    const v = d[f][k]?.[ym];
+    const o = d.orig[f][k]?.[ym];
     const changed = (Number(v) || 0) !== (Number(o) || 0);
-    return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
+    return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
   };
-  const rowTotal = k => Object.values(d.cells[k] || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+  const rowTotal = (k, f) => Object.values(d[f][k] || {}).reduce((a, b) => a + (Number(b) || 0), 0);
   return `
   <div class="entry-wrap">
     <table class="entry">
@@ -188,12 +209,12 @@ function entryTable() {
         const lvl = L.levelFor(L.monthAgeDays(ym, d.date), th());
         return `<th class="m lvl-${lvl}">${L.monthLabel(ym, true)}</th>`;
       }).join('')}<th class="tot">סה״כ</th></tr></thead>
-      <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''}"><th class="sticky">${esc(r.name)}</th>${months.map(ym => cell(r.k, ym)).join('')}<td class="tot" data-tot="${r.k}">${fmt(rowTotal(r.k))}</td></tr>`).join('')}</tbody>
+      <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''} ${r.first ? 'first' : 'sub'}"><th class="sticky">${r.name ? `<b>${esc(r.name)}</b> ` : ''}<span class="subl">${r.sub}</span></th>${months.map(ym => cell(r.k, r.f, ym)).join('')}<td class="tot" data-tot="${r.f}|${r.k}">${fmt(rowTotal(r.k, r.f))}</td></tr>`).join('')}</tbody>
     </table>
   </div>
   <div class="entry-actions">
     <button class="btn ghost sm" data-act="entry-more-months">＋ חודש מוקדם יותר</button>
-    <span class="muted small">המספרים הועתקו מהעדכון הקודם. מתקנים רק מה שהשתנה.</span>
+    <span class="muted small">המספרים הועתקו מהעדכון הקודם. מתקנים רק מה שהשתנה. „בטיפול" = כבר אצל עובד; „במאגר" = עוד לא נלקח.</span>
   </div>`;
 }
 
@@ -219,12 +240,13 @@ function bindEntry(root) {
     if (inp) {
       const v = inp.value.replace(/[^\d]/g, '');
       if (v !== inp.value) inp.value = v;
-      const { k, ym } = inp.dataset;
-      S.draft.cells[k] = S.draft.cells[k] || {};
-      if (v === '' || v === '0') delete S.draft.cells[k][ym]; else S.draft.cells[k][ym] = Number(v);
-      inp.classList.toggle('changed', (Number(v) || 0) !== (Number(S.draft.orig[k]?.[ym]) || 0));
-      const tot = root.querySelector(`[data-tot="${CSS.escape(k)}"]`);
-      if (tot) tot.textContent = fmt(Object.values(S.draft.cells[k]).reduce((a, b) => a + (Number(b) || 0), 0));
+      const { k, ym, f } = inp.dataset;
+      const box = S.draft[f];
+      box[k] = box[k] || {};
+      if (v === '' || v === '0') delete box[k][ym]; else box[k][ym] = Number(v);
+      inp.classList.toggle('changed', (Number(v) || 0) !== (Number(S.draft.orig[f][k]?.[ym]) || 0));
+      const tot = root.querySelector(`[data-tot="${CSS.escape(f + '|' + k)}"]`);
+      if (tot) tot.textContent = fmt(Object.values(box[k]).reduce((a, b) => a + (Number(b) || 0), 0));
     }
     if (e.target.id === 'entry-date') S.draft.date = e.target.value || L.todayStr();
   });
@@ -239,9 +261,10 @@ async function saveDraft() {
   for (const [k, months] of Object.entries(d.cells)) {
     const [kind, oid] = k.split('|');
     const office_id = oid === 'all' ? null : oid;
-    const clean = {};
-    for (const [ym, n] of Object.entries(months)) if (Number(n) > 0) clean[ym] = Number(n);
-    recs.push({ id: L.backlogId(kind, office_id, d.date), date: d.date, kind, office_id, months: clean, updated_at: now });
+    const clean = o => { const c = {}; for (const [ym, n] of Object.entries(o || {})) if (Number(n) > 0) c[ym] = Number(n); return c; };
+    const rec = { id: L.backlogId(kind, office_id, d.date), date: d.date, kind, office_id, months: clean(months), updated_at: now };
+    if (kind === 'reports') rec.treat = clean(d.treat[k]);
+    recs.push(rec);
   }
   await db.putMany('backlog', recs);
   S.backlog = await db.all('backlog');
@@ -259,10 +282,10 @@ function welcome() {
     <h2>ברוך הבא</h2>
     <p>אין עדיין נתונים במכשיר הזה. כל הנתונים נשמרים רק כאן, ומגיעים מקובץ:</p>
     <ul>
-      <li><b>קובץ פתיחה</b> או <b>קובץ גיבוי</b> מהמכשיר השני</li>
-      <li class="muted">קובץ »ייצוא לתכנון« מאתר הנוכחות (בקרוב)</li>
+      <li><b>קובץ גיבוי</b>: האפליקציה שומרת כל יום קובץ <code>planner_backup_תאריך.json</code> בתיקיית <b>הורדות</b>. אם נמחקו נתוני הגלישה — פותחים את הקובץ עם התאריך האחרון.</li>
+      <li><b>קובץ »ייצוא לתכנון«</b> מאתר הנוכחות</li>
     </ul>
-    <button class="btn primary wide" data-act="restore">⬆ פתיחת קובץ</button>
+    <button class="btn primary wide" data-act="restore">⬆ שחזור מקובץ</button>
     <p class="muted small">אפשר גם להוסיף משרדים ידנית בלשונית „עוד" ← משרדים.</p>
   </section>`;
 }
@@ -273,9 +296,9 @@ function phoneLoad() {
   const rows = L.loadRows(activeOffices(), S.backlog, th());
   const any = rows.some(r => r.cur);
   return `
-    ${backupBanner()}
+    ${backupBanner()}${siteBanner()}
     <button class="btn primary huge" data-act="entry-open">✏️ עדכון עומס</button>
-    ${any ? `<div class="section-head"><h2>במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות ממתינים מכל חודש כניסה.</p></div>`}
+    ${any ? `<div class="section-head"><h2>במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות במאגר וכמה בטיפול מכל חודש כניסה.</p></div>`}
     <div class="cards">${any ? rows.map((r, i) => loadCard(r, i + 1)).join('') : ''}</div>`;
 }
 
@@ -343,13 +366,16 @@ function autoBackupView() {
       <div class="btn-row"><button class="btn sm" data-act="folder-now">גיבוי לתיקייה עכשיו</button><button class="btn sm ghost" data-act="folder-choose">החלפת תיקייה</button><button class="btn sm ghost" data-act="folder-forget">הפסקה</button></div>`
       : `<p class="small muted">בוחרים פעם אחת תיקייה (למשל תיקייה ב-OneDrive או Google Drive במחשב), ובכל יום שפותחים את האפליקציה נשמר בה קובץ גיבוי.</p>
       <button class="btn" data-act="folder-choose">📁 בחירת תיקייה</button>`}`
-    : `<p class="small muted">בטלפון הדפדפן לא מאפשר לאפליקציה לשמור קבצים לבד. לכן: עותק יומי נשמר בתוך האפליקציה, ותזכורת מופיעה כשלא נעשה גיבוי (${S.settings.backup_reminder_days === 1 ? 'כל יום' : `כל ${S.settings.backup_reminder_days} ימים`}). לחיצה על „✉ שליחה במייל" שולחת את הקובץ לתיבה שלך.</p>`;
+    : '';
+  const dl = `<h3>קובץ יומי בתיקיית ההורדות</h3>
+    <p class="small">${S.settings.daily_download ? `✅ פועל: בפתיחה הראשונה בכל יום יורד קובץ <code>planner_backup_תאריך.json</code> לתיקיית <b>הורדות</b> (בטלפון: „קבצים" ← „הורדות"). הקבצים נשארים גם אחרי מחיקת נתוני גלישה.${localStorage.getItem('planner.auto_dl') ? ` אחרון: ${L.dayLabel(localStorage.getItem('planner.auto_dl'))}.` : ''}` : 'כבוי (אפשר להפעיל בהגדרות).'}</p>
+    <p class="small muted">כדאי למחוק מדי פעם קבצים ישנים מתיקיית ההורדות. מספיק להשאיר את האחרונים.</p>`;
   return `<section class="panel">
     <h2>גיבוי אוטומטי</h2>
     <p class="small">בכל יום שפותחים את האפליקציה נשמר עותק בתוך המכשיר (${snaps.length} מתוך 7 שמורים). אפשר לחזור לכל אחד מהם.</p>
     <ul class="office-list">${snaps.map(x => `<li><span>${L.dayLabel(x.id)} · ${fmt(x.size)} רשומות</span><button class="btn sm ghost" data-act="snap-restore" data-id="${x.id}">חזרה לנקודה הזו</button></li>`).join('')}
       ${before ? `<li><span>לפני השחזור האחרון (${L.dayLabel(before.created_at.slice(0, 10))})</span><button class="btn sm ghost" data-act="snap-restore" data-id="before-restore">ביטול השחזור</button></li>` : ''}</ul>
-    ${folder}
+    ${dl}${folder}
   </section>`;
 }
 
@@ -359,46 +385,45 @@ function siteSummary() {
   return `<p class="small">נטען קובץ מ-<b>${L.dayLabel(x.today)}</b>: ${x.active} עובדים פעילים, ${x.cities} משרדים, ${x.topics} נושאי הדרכה. עבודה עתידית עד ${L.dayLabel(x.to)}.</p>`;
 }
 
-function skillsView() {
-  if (!S.site) return '';
-  const topics = (S.site.data.topics || []).filter(t => t.active);
-  const targets = [...activeOffices().map(o => ({ id: o.id, name: o.name })), { id: 'inquiries', name: 'פניות' }];
-  const sel = id => new Set(S.skills.find(x => x.id === id)?.topic_ids || []);
-  return `
-  <section class="panel skills">
-    <h2>מה צריך לדעת כדי לעבוד על כל משרד</h2>
-    <p class="muted small">מסמנים לכל משרד את נושאי ההדרכה הנדרשים. עובד שעבר הדרכה או שולט בכל הנושאים המסומנים נחשב „יכול לעבוד" על המשרד.</p>
-    ${targets.map(t => { const s = sel(t.id); return `
-      <details class="skill-row" ${s.size ? '' : 'open'}><summary><b>${esc(t.name)}</b> <span class="muted small">${s.size ? [...s].map(id => esc(topics.find(x => x.id === id)?.name ?? '')).join(', ') : 'לא הוגדר'}</span></summary>
-        <div class="chips">${topics.map(tp => `<label class="chip"><input type="checkbox" data-skill="${esc(t.id)}" value="${tp.id}" ${s.has(tp.id) ? 'checked' : ''}>${esc(tp.name)}</label>`).join('')}</div>
-      </details>`; }).join('')}
-    <button class="btn primary" data-act="skills-save">שמירת המיפוי</button>
-  </section>`;
-}
-
 function teamView({ wide = false } = {}) {
   if (!S.siteIx) return comingSoon('צוות', 2, 'טוענים את קובץ »ייצוא לתכנון« מאתר הנוכחות, ואז רואים כאן לכל עובד מה הוא יודע, באילו משרדים הוא עובד, כמה הוא מוציא ביום ומתי הוא עובד בשבועיים הקרובים.');
   const q = S.teamQuery.trim();
   const cards = S.site.data.employees.filter(e => e.active && (!q || e.name.includes(q)))
     .sort((a, b) => a.name.localeCompare(b.name, 'he', { numeric: true }))
-    .map(e => SITE.employeeCard(S.siteIx, e, S.offices, S.skills));
+    .map(e => SITE.employeeCard(S.siteIx, e, S.offices));
+  const M = PUI.modelOrNull();
+  const trackSel = c => {
+    const e = M?.empById.get(c.id);
+    if (!e) return '';
+    const auto = e.trackAuto === 'inquiries' ? 'פניות' : 'דוחות';
+    const v = e.trackManual ? e.track : '';
+    return `<select class="track-sel" data-track="${c.id}" aria-label="מסלול של ${esc(c.name)}">
+      <option value="" ${v === '' ? 'selected' : ''}>אוטומטי: ${auto}</option>
+      <option value="inquiries" ${v === 'inquiries' ? 'selected' : ''}>פניות</option>
+      <option value="reports" ${v === 'reports' ? 'selected' : ''}>דוחות</option></select>`;
+  };
+  const trackHint = c => { const e = M?.empById.get(c.id); return e ? `<span class="muted small">${e.inqDays} ימי פניות · ${e.repDays} ימי דוחות ב-60 יום</span>` : ''; };
+  const rateOf = (c, kind) => { const o = c.outputs.filter(x => x.kind === kind); if (!o.length) return '—'; const d = o.reduce((a, x) => a + x.days, 0); return `<b>${Math.round(o.reduce((a, x) => a + x.avg * x.days, 0) / d * 10) / 10}</b> <span class="muted small">(${d} ימים)</span>`; };
+  const offs = c => c.cities.length ? c.cities.map(x => `${x.is_default ? '★ ' : ''}${esc(x.name)}`).join(', ') : '<span class="muted">—</span>';
   const pct = a => a ? `${Math.round(a.rate * 100)}%` : '—';
-  const outs = c => c.outputs.length ? c.outputs.slice(0, 4).map(o => `${esc(o.name)} <b>${o.avg}</b>`).join(' · ') : '<span class="muted">אין נתוני תפוקה</span>';
+  const outs = c => c.outputs.length ? c.outputs.filter(o => o.kind === 'reports').slice(0, 3).map(o => `${esc(o.name)} <b>${o.avg}</b>`).join(' · ') : '<span class="muted">אין נתוני תפוקה</span>';
   const knows = c => c.topics.length ? c.topics.map(t => `<span class="chip-s ${t.proficient ? 'pro' : ''}" title="${t.proficient ? 'שולט' : 'עבר הדרכה'}">${esc(t.name)}</span>`).join('') : '<span class="muted small">אין סימונים</span>';
   const search = `<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
   if (wide) return `
     <div class="section-head"><h2>צוות וידע</h2></div>${search}
-    <div class="team-table-wrap"><table class="team-table"><thead><tr><th>עובד</th><th>משרד ★</th><th>יכול לעבוד על</th><th>יודע</th><th>תפוקה ממוצעת ליום</th><th>ימי עבודה ב-14 הימים הקרובים</th><th>אחוז הגעה</th></tr></thead>
+    <p class="muted small">מסלול: על מה העובד עובד כברירת מחדל. „אוטומטי" = לפי מה שעשה ברוב הימים בחודשיים האחרונים. בתוך מסלול הדוחות, ההצעה היומית בוחרת בין שני המשרדים שלו מהאתר.</p>
+    <div class="team-table-wrap"><table class="team-table"><thead><tr><th>עובד</th><th>מסלול</th><th>משרדים (מהאתר)</th><th>פניות ליום</th><th>דוחות ליום, לפי משרד</th><th>יודע</th><th>ימי עבודה ב-14 יום</th><th>אחוז הגעה</th></tr></thead>
     <tbody>${cards.map(c => `<tr><th>${esc(c.name)}${c.groups.length ? `<div class="muted small">${esc(c.groups.join(', '))}</div>` : ''}</th>
-      <td>${c.defaultOffice ? esc(c.defaultOffice) : '—'}</td><td>${c.canWork.length ? esc(c.canWork.join(', ')) : '<span class="muted">—</span>'}</td>
-      <td class="chips-cell">${knows(c)}</td><td>${outs(c)}</td><td>${c.upcoming.length}</td><td>${pct(c.arrival)}</td></tr>`).join('')}</tbody></table></div>`;
+      <td>${trackSel(c)}<div>${trackHint(c)}</div></td><td>${offs(c)}</td><td class="nowrap">${rateOf(c, 'inquiries')}</td><td>${outs(c)}</td>
+      <td class="chips-cell">${knows(c)}</td><td>${c.upcoming.length}</td><td>${pct(c.arrival)}</td></tr>`).join('')}</tbody></table></div>`;
   return `${search}<div class="cards">${cards.map(c => `
     <article class="lcard team-card">
-      <div class="lc-head"><h3>${esc(c.name)}</h3>${c.defaultOffice ? `<span class="tag">★ ${esc(c.defaultOffice)}</span>` : ''}</div>
+      <div class="lc-head"><h3>${esc(c.name)}</h3>${trackSel(c)}</div>
       ${c.groups.length ? `<div class="muted small">${esc(c.groups.join(', '))}</div>` : ''}
       <div class="lc-body"><div class="big"><b>${c.upcoming.length}</b><small>ימי עבודה ב-14 יום</small></div><div class="big"><b>${pct(c.arrival)}</b><small>אחוז הגעה</small></div></div>
-      ${c.canWork.length ? `<div class="small">יכול לעבוד על: <b>${esc(c.canWork.join(', '))}</b></div>` : ''}
-      <div class="small">תפוקה ליום: ${outs(c)}</div>
+      <div class="small">משרדים: ${offs(c)}</div>
+      <div class="small">פניות ליום: ${rateOf(c, 'inquiries')}</div>
+      <div class="small">דוחות ליום: ${outs(c)}</div>
       <div class="chips-cell">${knows(c)}</div>
     </article>`).join('')}</div>`;
 }
@@ -415,6 +440,16 @@ function settingsView() {
       <label>מחשבים<input type="number" min="1" id="set-computers" value="${S.settings.computers ?? ''}" placeholder="לא הוגדר"></label>
       <label>תזכורת גיבוי אחרי (ימים)<input type="number" min="1" id="set-backup-days" value="${S.settings.backup_reminder_days}"></label>
     </div>
+    <label class="check"><input type="checkbox" id="set-daily-dl" ${S.settings.daily_download ? 'checked' : ''}> קובץ גיבוי יומי לתיקיית ההורדות (בפתיחה הראשונה בכל יום)</label>
+    <h3>חלוקה בין פניות לדוחות</h3>
+    <div class="form-grid">
+      <label>איך לקבוע כמה עובדים בפניות<select id="set-inq-mode">
+        <option value="target" ${S.settings.inquiry_mode !== 'fixed' ? 'selected' : ''}>לפי יעד: פנייה מטופלת תוך X ימים</option>
+        <option value="fixed" ${S.settings.inquiry_mode === 'fixed' ? 'selected' : ''}>מספר קבוע של עובדים בפניות</option></select></label>
+      <label>יעד (ימים מיום יצירת הפנייה)<input type="number" min="1" id="set-inq-days" value="${S.settings.inquiry_target_days}"></label>
+      <label>עובדים בפניות (במספר קבוע)<input type="number" min="0" id="set-inq-people" value="${S.settings.inquiry_people}"></label>
+    </div>
+    <p class="muted small">עובדי מסלול הפניות תמיד בפניות. אם הם לא מספיקים, ההצעה היומית מוסיפה את המהירים ביותר בפניות מבין עובדי הדוחות.</p>
     <div class="form-grid">
       <label>תצוגה<select id="set-layout">
         <option value="auto" ${S.layoutPref === 'auto' ? 'selected' : ''}>אוטומטית לפי רוחב המסך</option>
@@ -427,7 +462,6 @@ function settingsView() {
     </div>
     <button class="btn primary" data-act="settings-save">שמירת הגדרות</button>
   </section>
-  ${skillsView()}
   <section class="panel">
     <h2>משרדים</h2>
     <p class="muted small">${S.site ? 'המשרדים מתעדכנים מנתוני האתר בכל טעינה.' : 'כשנתוני האתר ייטענו, המשרדים יותאמו לפי השם.'}</p>
@@ -449,7 +483,7 @@ function historyView() {
     <h2>צילומי מצב שנשמרו</h2>
     <ul class="office-list">${dates.slice(0, 20).map(d => {
       const recs = S.backlog.filter(r => !r.deleted && r.date === d);
-      const tot = recs.reduce((a, r) => a + Object.values(r.months).reduce((x, y) => x + y, 0), 0);
+      const tot = recs.reduce((a, r) => a + L.snapTotal(r), 0);
       return `<li><span>${L.dayLabel(d)} · ${fmt(tot)} ממתינים</span><button class="btn sm ghost" data-act="snap-del" data-date="${d}">מחיקה</button></li>`;
     }).join('')}</ul>
   </section>`;
@@ -491,7 +525,7 @@ function renderDesktop(app) {
       <button class="btn ghost" data-act="settings-open">⚙ הגדרות</button>
     </div>
   </header>
-  ${backupBanner()}
+  ${backupBanner()}${siteBanner()}
   ${isEmpty() ? `<div class="welcome-wrap">${welcome()}</div>` : ''}
   <main class="dgrid">
     <section class="panel span2 entry-panel">
@@ -501,19 +535,18 @@ function renderDesktop(app) {
     <section class="panel priority">
       <div class="section-head"><h2>במה לטפל קודם</h2></div>
       ${any ? `<table class="prio">
-        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th>שינוי</th><th>הישן ביותר</th><th>מעל ${th().orange}</th><th>מעל ${th().red}</th><th>עדיפות</th></tr></thead>
+        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th>מעל ${th().orange}</th><th>מעל ${th().red}</th><th>עדיפות</th></tr></thead>
         <tbody>${rows.map((r, i) => `<tr class="lvl-${r.cur ? r.level : 'none'}">
-          <td>${i + 1}</td><th>${esc(r.name)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td>${deltaChip(r)}</td>
+          <td>${i + 1}</td><th>${esc(r.name)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
           <td>${r.cur ? fmt(r.overOrange) : ''}</td><td>${r.cur ? fmt(r.overRed) : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
-          <tr class="barrow"><td></td><td colspan="7">${ageBar(r)}</td></tr>`).join('')}</tbody></table>
+          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}</td></tr>`).join('')}</tbody></table>
         <p class="muted small">עדיפות = כמות הממתינים מעל ${th().orange} יום × הגיל שלהם בחודשים.</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
     <section class="panel span3 forecast-panel">${PUI.forecastView({ wide: true })}</section>
     <section class="panel span3 board-panel">${PUI.boardView()}</section>
     <section class="panel span3 team-panel">${teamView({ wide: true })}</section>
-    <section class="panel span3">${comingSoon('הצעת חלוקה', 4, '„הצע חלוקה": בכל יום מקצה עובדים למשרד עם העדיפות הגבוהה ביותר, רק למי שיודע לעבוד עליו, עם הסבר לכל שיבוץ.')}</section>
   </main>`;
   bindEntry($('.entry-panel', app));
 }
@@ -526,7 +559,7 @@ function maybeSnapshot() {
   const t = L.todayStr();
   if (snapToday === t) return;
   setTimeout(async () => {
-    try { if (await AB.dailySnapshot() || (await AB.listSnapshots()).some(x => x.id === t)) { snapToday = t; S.snapshots = await AB.listSnapshots(); } } catch { /* */ }
+    try { if (await AB.dailySnapshot() || (await AB.listSnapshots()).some(x => x.id === t)) { snapToday = t; S.snapshots = await AB.listSnapshots(); await dailyDownload(); } } catch { /* */ }
   }, 50);
 }
 
@@ -587,6 +620,27 @@ function showMarkdown() {
     try { await navigator.clipboard.writeText(md); toast('הועתק', 'ok'); }
     catch { const ta = dlg.querySelector('textarea'); ta.select(); document.execCommand('copy'); toast('הועתק', 'ok'); }
   };
+}
+
+/**
+ * קובץ גיבוי יומי לתיקיית ההורדות, בפתיחה הראשונה בכל יום (כשאין תיקיית גיבוי במחשב).
+ * קבצים בתיקיית ההורדות נשארים גם אחרי מחיקת נתוני הגלישה.
+ */
+async function dailyDownload() {
+  if (!S.settings.daily_download || S.folderPerm === 'granted' || isEmpty()) return;
+  const t = L.todayStr();
+  if (localStorage.getItem('planner.auto_dl') === t) return;
+  localStorage.setItem('planner.auto_dl', t);
+  const { name, blob } = await buildBackup();
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  markBackedUp();
+  toast(`הגיבוי היומי נשמר בהורדות: ${name}`, 'ok');
+  render();
 }
 
 function markBackedUp() { localStorage.setItem('planner.last_backup_at', db.nowIso()); }
@@ -748,16 +802,6 @@ async function onAct(act, el) {
     }
     case 'backup-share': await doShareBackup(); break;
     case 'restore': case 'open-file': await doRestore(); break;
-    case 'skills-save': {
-      const root = el.closest('dialog') || document;
-      const by = {};
-      root.querySelectorAll('input[data-skill]').forEach(i => { (by[i.dataset.skill] ||= []); if (i.checked) by[i.dataset.skill].push(Number(i.value)); });
-      await db.putMany('office_skills', Object.entries(by).map(([id, topic_ids]) => ({ id, topic_ids, updated_at: db.nowIso() })));
-      S.skills = await db.all('office_skills');
-      toast('המיפוי נשמר', 'ok');
-      if (!el.closest('dialog')) render();
-      break;
-    }
     case 'settings-open': {
       const dlg = openDialog(`<div class="dlg-scroll">${settingsView()}${historyView()}</div><div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`, { wide: true });
       dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
@@ -769,7 +813,9 @@ async function onAct(act, el) {
       const n = id => Number($(id, root).value);
       const orange = n('#set-orange'), red = n('#set-red');
       if (!(orange > 0 && red > orange)) return toast('הסף האדום צריך להיות גדול מהכתום', 'err');
-      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 7 });
+      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
+        daily_download: $('#set-daily-dl', root).checked, inquiry_mode: $('#set-inq-mode', root).value,
+        inquiry_target_days: n('#set-inq-days') || 14, inquiry_people: Math.max(0, n('#set-inq-people') || 0) });
       S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);
       S.themePref = $('#set-theme', root).value; pref('theme', S.themePref);
       toast('ההגדרות נשמרו', 'ok');
