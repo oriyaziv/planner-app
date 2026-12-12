@@ -5,7 +5,7 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.5.1';
+const APP_VERSION = '0.5.2';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },

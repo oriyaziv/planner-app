@@ -275,3 +275,21 @@ table.th-table { border-collapse: collapse; margin: .3rem 0 .8rem; }
 table.th-table th, table.th-table td { padding: .2rem .4rem; text-align: start; font-size: .9rem; }
 table.th-table thead th { color: var(--muted); font-weight: 600; font-size: .78rem; }
 table.th-table input { width: 5.5rem; }
+
+/* v0.5.2: טבלאות — שורת הכותרת ועמודת השם נשארות במקום בגלילה לכל כיוון.
+   כל טבלה רחבה גוללת בתוך מסגרת משלה (גובה מוגבל), כך שגם הגלילה למטה וגם לצד נשארות בתוכה. */
+:root { --tmax: calc(100vh - 140px); }
+body.phone { --tmax: calc(100dvh - 210px); }
+body.phone .sheet { --tmax: calc(100dvh - 250px); }
+.entry-wrap, .team-table-wrap, .board-wrap { overflow: auto; max-height: var(--tmax); overscroll-behavior: contain; }
+.team-table-wrap { border: 1px solid var(--border); border-radius: 12px; }
+table.team-table { border-collapse: separate; border-spacing: 0; }
+table.entry thead th, table.team-table thead th, table.board thead th { position: sticky; top: 0; z-index: 2; background: var(--card2); }
+table.entry tbody th:first-child, table.team-table tbody th:first-child, table.board tbody th:first-child, table.board tfoot th:first-child {
+  position: sticky; inset-inline-start: 0; z-index: 1; background: var(--card); }
+table.board tfoot th:first-child { background: var(--card2); }
+table.entry thead th:first-child, table.team-table thead th:first-child, table.board thead th:first-child { inset-inline-start: 0; z-index: 3; }
+table.team-table tbody th:first-child { box-shadow: inset -1px 0 0 var(--border); }
+html[dir="rtl"] table.team-table tbody th:first-child { box-shadow: inset 1px 0 0 var(--border); }
+/* טבלת העדיפות במחשב: הכותרת נשארת למעלה בגלילת העמוד */
+table.prio thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
