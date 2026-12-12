@@ -16,6 +16,31 @@
 <body>
 <div id="app"><p style="padding:2rem">טוען…</p></div>
 <noscript>האפליקציה צריכה JavaScript.</noscript>
+<script>
+// רשת ביטחון: אם האפליקציה לא עלתה תוך כמה שניות, מסבירים למה ומציעים פתרון (בלי לגעת בנתונים).
+(function () {
+  var errs = [];
+  window.addEventListener('error', function (e) { errs.push((e.message || 'שגיאה') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '')); }, true);
+  window.addEventListener('unhandledrejection', function (e) { errs.push(String(e.reason && (e.reason.message || e.reason))); });
+  window.__plannerRescue = function (why) {
+    if (window.__plannerStarted) return;
+    var el = document.getElementById('app');
+    el.innerHTML = '<div style="padding:1.5rem;max-width:560px;line-height:1.6"><h2>האפליקציה לא נטענה</h2>' +
+      (why === 'blocked' ? '<p><b>אפליקציית התכנון פתוחה בלשונית או בחלון אחר בגרסה ישנה</b>, וזה חוסם את העדכון. סוגרים את כל הלשוניות והחלונות האחרים של האפליקציה (כולל האפליקציה שהותקנה במסך הבית), ואז „רענון".</p>'
+        : '<p>נסו קודם „רענון". אם זה לא עוזר: „ניקוי הקוד השמור" מוריד מחדש את קוד האפליקציה. <b>הנתונים שלך לא נמחקים.</b></p>') +
+      '<p><button id="rs-reload" style="font:inherit;padding:.6rem 1rem;margin:.2rem">רענון</button> <button id="rs-clear" style="font:inherit;padding:.6rem 1rem;margin:.2rem">ניקוי הקוד השמור ורענון</button></p>' +
+      (errs.length ? '<details><summary>פרטים טכניים</summary><pre style="white-space:pre-wrap;direction:ltr;text-align:left;font-size:.75rem">' + errs.join('\n').replace(/</g, '&lt;') + '</pre></details>' : '') + '</div>';
+    document.getElementById('rs-reload').onclick = function () { location.reload(); };
+    document.getElementById('rs-clear').onclick = function () {
+      var p = [];
+      if (navigator.serviceWorker) p.push(navigator.serviceWorker.getRegistrations().then(function (rs) { return Promise.all(rs.map(function (r) { return r.unregister(); })); }));
+      if (window.caches) p.push(caches.keys().then(function (ks) { return Promise.all(ks.map(function (k) { return caches.delete(k); })); }));
+      Promise.all(p).catch(function () {}).then(function () { location.reload(); });
+    };
+  };
+  setTimeout(function () { window.__plannerRescue(window.__plannerBlocked ? 'blocked' : ''); }, 8000);
+})();
+</script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

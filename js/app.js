@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.6.0';
+const APP_VERSION = '0.6.1';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -958,12 +958,14 @@ async function main() {
     if (S.folderPerm === 'granted' && (!S.folderLast || S.folderLast.at.slice(0, 10) !== L.todayStr())) await folderBackup(false);
   } catch (e) { console.warn('auto backup', e); }
   render();
+  window.__plannerStarted = true;
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 }
 
 main().catch(err => {
+  window.__plannerStarted = true;
   document.getElementById('app').innerHTML = `<div class="fatal"><h2>שגיאה בטעינה</h2><pre>${esc(err?.stack || err)}</pre></div>`;
 });
 

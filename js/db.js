@@ -20,8 +20,15 @@ function open() {
       const db = req.result;
       for (const s of [...STORES, ...LOCAL_STORES]) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: KEYS[s] });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const db = req.result;
+      // גרסה חדשה של האפליקציה נפתחה בלשונית אחרת: משחררים את הנתונים כדי לא לחסום אותה
+      db.onversionchange = () => { db.close(); dbp = null; if (typeof location !== 'undefined') location.reload(); };
+      resolve(db);
+    };
     req.onerror = () => reject(req.error);
+    // לשונית אחרת עם גרסה ישנה מחזיקה את הנתונים פתוחים: מסבירים במקום לחכות לנצח
+    req.onblocked = () => { if (typeof window !== 'undefined') { window.__plannerBlocked = true; window.__plannerRescue?.('blocked'); } };
   });
   return dbp;
 }

@@ -1,6 +1,6 @@
 // Service Worker: שומר את קוד האפליקציה במכשיר, כדי שתעבוד גם בלי אינטרנט.
 // הוא לא נוגע בנתונים (הם ב-IndexedDB) ולא שולח שום דבר לשום מקום.
-const CACHE = 'planner-v0.6.0';
+const CACHE = 'planner-v0.6.1';
 const SHELL = [
   './', './index.html', './css/app.css', './js/app.js', './js/db.js', './js/logic.js', './js/export.js', './js/site.js', './js/forecast.js', './js/plan-ui.js', './js/autobackup.js', './js/xlsx.js',
   './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png',
@@ -16,16 +16,14 @@ self.addEventListener('activate', e => {
     .then(() => self.clients.claim()));
 });
 
-// קודם מהמטמון (מהיר ועובד בלי רשת); ברקע מנסה לרענן מהרשת לפעם הבאה.
+// קודם מהרשת (כך כל קבצי הקוד תמיד מאותה גרסה), ובלי רשת — מהמטמון. המתנה קצרה לרשת, כדי שגם חיבור איטי לא יתקע.
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
   e.respondWith(caches.open(CACHE).then(async cache => {
-    const hit = await cache.match(req, { ignoreSearch: true });
-    const net = fetch(req).then(res => {
-      if (res.ok) cache.put(req, res.clone());
-      return res;
-    }).catch(() => null);
-    return hit || (await net) || cache.match('./index.html');
+    const net = fetch(req, { cache: 'no-cache' }).then(res => { if (res.ok) cache.put(req, res.clone()); return res; });
+    const timeout = new Promise(r => setTimeout(r, 4000, null));
+    try { const res = await Promise.race([net, timeout]); if (res) return res; } catch { /* בלי רשת */ }
+    return (await cache.match(req, { ignoreSearch: true })) || net.catch(() => cache.match('./index.html'));
   }));
 });
