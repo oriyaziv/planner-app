@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.6.1';
+const APP_VERSION = '0.6.2';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -948,25 +948,37 @@ function bindGlobal() {
 }
 
 async function main() {
+  const step = x => { window.__plannerStep = x; };
+  step('load');
   await loadAll();
-  S.persisted = await db.requestPersist();
+  step('bind');
   bindGlobal();
   PUI.bind();
-  try {
-    await AB.dailySnapshot();
-    await refreshBackupState();
-    if (S.folderPerm === 'granted' && (!S.folderLast || S.folderLast.at.slice(0, 10) !== L.todayStr())) await folderBackup(false);
-  } catch (e) { console.warn('auto backup', e); }
+  step('render');
   render();
   window.__plannerStarted = true;
+  step('started');
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+  // שלבים שלא חיוניים לפתיחה רצים אחרי שהמסך כבר מוצג, עם מגבלת זמן
+  const within = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+  try { S.persisted = (await within(db.requestPersist(), 3000)) || false; } catch { /* */ }
+  try {
+    await within((async () => {
+      await AB.dailySnapshot();
+      await refreshBackupState();
+      if (S.folderPerm === 'granted' && (!S.folderLast || S.folderLast.at.slice(0, 10) !== L.todayStr())) await folderBackup(false);
+    })(), 15000);
+  } catch (e) { console.warn('auto backup', e); }
+  step('ready');
+  const a = document.activeElement;
+  if (!a || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) { if (!document.querySelector('dialog[open]')) render(); }
 }
 
 main().catch(err => {
   window.__plannerStarted = true;
-  document.getElementById('app').innerHTML = `<div class="fatal"><h2>שגיאה בטעינה</h2><pre>${esc(err?.stack || err)}</pre></div>`;
+  document.getElementById('app').innerHTML = `<div class="fatal"><h2>שגיאה בטעינה</h2><p>נסו „רענון". הנתונים שלך לא נמחקים. אם זה חוזר, שלחו צילום מסך של המסך הזה.</p><p><button onclick="location.reload()">רענון</button></p><pre>${esc(err?.stack || err)}\n\n${esc(window.__plannerDiag ? window.__plannerDiag() : '')}</pre></div>`;
 });
 
 // חשיפה לבדיקות בלבד

@@ -22,6 +22,11 @@
   var errs = [];
   window.addEventListener('error', function (e) { errs.push((e.message || 'שגיאה') + (e.filename ? ' @ ' + e.filename.split('/').pop() + ':' + e.lineno : '')); }, true);
   window.addEventListener('unhandledrejection', function (e) { errs.push(String(e.reason && (e.reason.message || e.reason))); });
+  var t0 = Date.now();
+  window.__plannerDiag = function () {
+    return ['גרסה: 0.6.2', 'שלב: ' + (window.__plannerStep || 'לא התחיל (קוד לא נטען)'), 'מסד: ' + (window.__plannerDbStep || '-') + ' v' + (window.__plannerDbVersion || '?') + (window.__plannerSide ? ' +extra' : '') + (window.__plannerBlocked ? ' BLOCKED' : ''),
+      'SW: ' + (navigator.serviceWorker ? (navigator.serviceWorker.controller ? 'פעיל' : 'לא שולט') : 'אין'), 'זמן: ' + Math.round((Date.now() - t0) / 1000) + 's', navigator.userAgent].concat(errs).join('\n');
+  };
   window.__plannerRescue = function (why) {
     if (window.__plannerStarted) return;
     var el = document.getElementById('app');
@@ -29,7 +34,7 @@
       (why === 'blocked' ? '<p><b>אפליקציית התכנון פתוחה בלשונית או בחלון אחר בגרסה ישנה</b>, וזה חוסם את העדכון. סוגרים את כל הלשוניות והחלונות האחרים של האפליקציה (כולל האפליקציה שהותקנה במסך הבית), ואז „רענון".</p>'
         : '<p>נסו קודם „רענון". אם זה לא עוזר: „ניקוי הקוד השמור" מוריד מחדש את קוד האפליקציה. <b>הנתונים שלך לא נמחקים.</b></p>') +
       '<p><button id="rs-reload" style="font:inherit;padding:.6rem 1rem;margin:.2rem">רענון</button> <button id="rs-clear" style="font:inherit;padding:.6rem 1rem;margin:.2rem">ניקוי הקוד השמור ורענון</button></p>' +
-      (errs.length ? '<details><summary>פרטים טכניים</summary><pre style="white-space:pre-wrap;direction:ltr;text-align:left;font-size:.75rem">' + errs.join('\n').replace(/</g, '&lt;') + '</pre></details>' : '') + '</div>';
+      '<p>אם זה לא עוזר, שלחו צילום מסך של הפרטים האלה:</p><pre style="white-space:pre-wrap;direction:ltr;text-align:left;font-size:.75rem;background:#f3f4f6;padding:.5rem">' + window.__plannerDiag().replace(/</g, '&lt;') + '</pre></div>';
     document.getElementById('rs-reload').onclick = function () { location.reload(); };
     document.getElementById('rs-clear').onclick = function () {
       var p = [];

@@ -11,31 +11,70 @@ const KEYS = {
   site_snapshot: 'id', plans: 'id', settings: 'id', auto_backups: 'id', meta: 'id',
 };
 
-let dbp = null;
-function open() {
-  if (dbp) return dbp;
-  dbp = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      for (const s of [...STORES, ...LOCAL_STORES]) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: KEYS[s] });
-    };
+const SIDE_NAME = 'planner-extra';
+const ALL_STORES = [...STORES, ...LOCAL_STORES];
+const W = typeof window !== 'undefined' ? window : {};
+const createMissing = db => { for (const s of ALL_STORES) if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: KEYS[s] }); };
+
+// פתיחה עם מגבלת זמן, כדי שהאפליקציה לעולם לא תיתקע על „טוען…"
+function rawOpen(name, version, onUpgrade) {
+  return new Promise((resolve, reject) => {
+    let late = false;
+    const req = version ? indexedDB.open(name, version) : indexedDB.open(name);
+    const timer = setTimeout(() => { late = true; reject(new Error('db-timeout ' + name + (version ? ' v' + version : '') + (W.__plannerBlocked ? ' (blocked)' : ''))); }, 6000);
+    req.onupgradeneeded = () => onUpgrade && onUpgrade(req.result);
     req.onsuccess = () => {
+      clearTimeout(timer);
       const db = req.result;
+      if (late) { db.close(); return; }
       // גרסה חדשה של האפליקציה נפתחה בלשונית אחרת: משחררים את הנתונים כדי לא לחסום אותה
       db.onversionchange = () => { db.close(); dbp = null; if (typeof location !== 'undefined') location.reload(); };
       resolve(db);
     };
-    req.onerror = () => reject(req.error);
-    // לשונית אחרת עם גרסה ישנה מחזיקה את הנתונים פתוחים: מסבירים במקום לחכות לנצח
-    req.onblocked = () => { if (typeof window !== 'undefined') { window.__plannerBlocked = true; window.__plannerRescue?.('blocked'); } };
+    req.onerror = () => { clearTimeout(timer); reject(req.error); };
+    req.onblocked = () => { W.__plannerBlocked = true; };
   });
+}
+
+// המאגר הראשי נפתח בגרסה שכבר קיימת במכשיר, בלי לבקש שדרוג.
+// שדרוג נחסם כשלשונית ישנה של האפליקציה פתוחה, ולכן מאגרים חדשים שחסרים בו
+// נשמרים במסד נלווה נפרד (planner-extra), שאף לשונית ישנה לא מחזיקה.
+let dbp = null;
+function open() {
+  if (dbp) return dbp;
+  dbp = (async () => {
+    W.__plannerDbStep = 'open-main';
+    let main = await rawOpen(DB_NAME);
+    if (main.objectStoreNames.length === 0) {
+      // מכשיר חדש: יוצרים את כל המאגרים
+      const v = Math.max(main.version + 1, DB_VERSION);
+      main.close();
+      W.__plannerDbStep = 'create-main';
+      main = await rawOpen(DB_NAME, v, createMissing);
+    }
+    W.__plannerDbVersion = main.version;
+    let side = null;
+    const miss = ALL_STORES.filter(s => !main.objectStoreNames.contains(s));
+    if (miss.length) {
+      W.__plannerDbStep = 'open-side';
+      side = await rawOpen(SIDE_NAME);
+      if (miss.some(s => !side.objectStoreNames.contains(s))) {
+        const v = side.version + 1;
+        side.close();
+        side = await rawOpen(SIDE_NAME, v, createMissing);
+      }
+      W.__plannerSide = miss.join(',');
+    }
+    W.__plannerDbStep = 'db-ready';
+    return store => (main.objectStoreNames.contains(store) ? main : side);
+  })();
+  dbp.catch(() => { dbp = null; });
   return dbp;
 }
 
 function tx(store, mode, fn) {
-  return open().then(db => new Promise((resolve, reject) => {
-    const t = db.transaction(store, mode);
+  return open().then(pick => new Promise((resolve, reject) => {
+    const t = pick(store).transaction(store, mode);
     const st = t.objectStore(store);
     let out;
     Promise.resolve(fn(st)).then(v => { out = v; });
