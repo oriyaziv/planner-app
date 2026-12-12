@@ -44,7 +44,15 @@ function open() {
   if (dbp) return dbp;
   dbp = (async () => {
     W.__plannerDbStep = 'open-main';
-    let main = await rawOpen(DB_NAME);
+    let main;
+    try { main = await rawOpen(DB_NAME); } catch (e) {
+      // בודקים אם כל האחסון של הדפדפן תקוע, או רק מסד התכנון
+      W.__plannerProbe = await new Promise(res => {
+        const t = setTimeout(() => res('stuck'), 3000);
+        try { const r = indexedDB.open('planner-probe'); r.onsuccess = () => { clearTimeout(t); r.result.close(); res('ok'); }; r.onerror = () => { clearTimeout(t); res('error'); }; } catch { clearTimeout(t); res('error'); }
+      });
+      throw e;
+    }
     if (main.objectStoreNames.length === 0) {
       // מכשיר חדש: יוצרים את כל המאגרים
       const v = Math.max(main.version + 1, DB_VERSION);

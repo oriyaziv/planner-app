@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.6.2';
+const APP_VERSION = '0.6.3';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -978,7 +978,18 @@ async function main() {
 
 main().catch(err => {
   window.__plannerStarted = true;
-  document.getElementById('app').innerHTML = `<div class="fatal"><h2>שגיאה בטעינה</h2><p>נסו „רענון". הנתונים שלך לא נמחקים. אם זה חוזר, שלחו צילום מסך של המסך הזה.</p><p><button onclick="location.reload()">רענון</button></p><pre>${esc(err?.stack || err)}\n\n${esc(window.__plannerDiag ? window.__plannerDiag() : '')}</pre></div>`;
+  const stuck = String(err?.message || '').startsWith('db-timeout');
+  const help = stuck ? `<h2>הדפדפן לא משחרר את אחסון הנתונים</h2>
+<p>הנתונים שלך שמורים ולא נמחקו. הדפדפן מחזיק אותם „נעולים", בדרך כלל בגלל עותק ישן של האפליקציה שמוקפא ברקע.</p>
+<ol>
+<li>סוגרים את כל הלשוניות של האפליקציה.</li>
+<li>אם האפליקציה מותקנת במסך הבית: סוגרים גם אותה ממסך האפליקציות האחרונות (הכפתור |||).</li>
+<li>סגירה מלאה של הדפדפן: הגדרות הטלפון ← אפליקציות ← Samsung Internet ← <b>עצירה בכפייה</b>. זה לא מוחק נתונים.</li>
+<li>פותחים שוב את האפליקציה.</li>
+</ol>
+<p><b>לא</b> למחוק נתוני גלישה או נתוני אתר.</p>`
+    : `<h2>שגיאה בטעינה</h2><p>נסו „רענון". הנתונים שלך לא נמחקים. אם זה חוזר, שלחו צילום מסך של המסך הזה.</p>`;
+  document.getElementById('app').innerHTML = `<div class="fatal">${help}<p><button onclick="location.reload()">רענון</button></p><pre>${esc(err?.stack || err)}\n\n${esc(window.__plannerDiag ? window.__plannerDiag() : '')}</pre></div>`;
 });
 
 // חשיפה לבדיקות בלבד
