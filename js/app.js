@@ -3,9 +3,10 @@ import * as L from './logic.js';
 import * as X from './export.js';
 import * as SITE from './site.js';
 import * as AB from './autobackup.js';
+import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.5.3';
+const APP_VERSION = '0.6.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -27,7 +28,7 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
-  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], plans: [], intake: [], teamQuery: '',
+  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
@@ -50,7 +51,10 @@ async function loadAll() {
   [S.offices, S.backlog, S.plans] = await Promise.all([db.all('offices'), db.all('backlog'), db.all('plans')]);
   const st = await db.get('settings', 'main');
   S.settings = { ...DEFAULT_SETTINGS, ...(st || {}), age_thresholds: { ...DEFAULT_SETTINGS.age_thresholds, ...(st?.age_thresholds || {}) } };
-  S.site = (await db.all('site_snapshot'))[0] || null;
+  S.outputs = (await db.all('output_import')).filter(x => !x.deleted);
+  const rawSite = (await db.all('site_snapshot'))[0] || null;
+  // נתוני האתר + קובצי תפוקה מאקסל (הקובץ מחליף את אותו עובד ויום, כדי שלא ייספר פעמיים)
+  S.site = rawSite?.data ? { ...rawSite, data: SITE.mergeOutput(rawSite.data, S.outputs) } : rawSite;
   S.siteIx = S.site?.data ? SITE.indexSite(S.site.data) : null;
   S.prefs = (await db.all('emp_prefs')).filter(x => !x.deleted);
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
@@ -337,7 +341,8 @@ function moreView() {
     <h2>נתונים מהאתר</h2>
     ${siteSummary()}
     <button class="btn wide" data-act="open-file">⬆ טעינת נתונים מהאתר</button>
-    <p class="muted small">באתר הנוכחות: הגדרות ← »⬇ ייצוא לתכנון«. שולחים את הקובץ לעצמך ופותחים אותו כאן.</p>
+    <p class="muted small">באתר הנוכחות: הגדרות ← »⬇ ייצוא לתכנון«. שולחים את הקובץ לעצמך ופותחים אותו כאן. אפשר לטעון באותו כפתור גם קובץ תפוקה חודשי מהאתר (output_חודש.xlsx).</p>
+    ${outputsList()}
   </section>
   <section class="panel">
     <h2>גיבוי והעברה בין מכשירים</h2>
@@ -380,6 +385,12 @@ function autoBackupView() {
   </section>`;
 }
 
+function outputsList() {
+  if (!S.outputs.length) return '';
+  return `<h3>תפוקה שנטענה מאקסל</h3><ul class="office-list">${[...S.outputs].sort((a, b) => b.id.localeCompare(a.id)).map(o => `<li><span>${L.monthLabel(o.id)} · ${fmt(o.rows.length)} שורות · ${fmt(o.reports)} דוחות · ${fmt(o.inquiries)} פניות <span class="muted small">${esc(o.file || '')}</span></span>
+    <button class="btn sm ghost" data-act="output-del" data-id="${esc(o.id)}">הסרה</button></li>`).join('')}</ul>`;
+}
+
 function siteSummary() {
   if (!S.site) return '<p class="small muted">עוד לא נטענו נתונים מהאתר.</p>';
   const x = SITE.describeSite(S.site.data);
@@ -411,9 +422,9 @@ function teamView({ wide = false } = {}) {
   const knows = c => c.topics.length ? c.topics.map(t => `<span class="chip-s ${t.proficient ? 'pro' : ''}" title="${t.proficient ? 'שולט' : 'עבר הדרכה'}">${esc(t.name)}</span>`).join('') : '<span class="muted small">אין סימונים</span>';
   const byMonth = SITE.outputByMonth(S.site.data).filter(x => x.ym <= S.site.data.today.slice(0, 7));
   const outTable = `<details class="out-month"><summary>תפוקה שנטענה מהאתר, לפי חודש (${byMonth.length ? `${L.monthLabel(byMonth.at(-1).ym)} – ${L.monthLabel(byMonth[0].ym)}` : 'אין'})</summary>
-    <p class="muted small">אמור להתאים לקובץ התפוקה החודשי של האתר (גיליון „פירוט יומי"). אין צורך להעלות את האקסל: הנתונים מגיעים בקובץ »ייצוא לתכנון«.</p>
+    <p class="muted small">אמור להתאים לקובץ התפוקה החודשי של האתר (output_חודש.xlsx). חודש שחסר כאן — אפשר לטעון את קובץ האקסל שלו ב„⬆ שחזור / טעינה".</p>
     <div class="team-table-wrap"><table class="team-table"><thead><tr><th>חודש</th><th>שורות</th><th>דוחות</th><th>פניות</th></tr></thead>
-    <tbody>${byMonth.map(x => `<tr><th>${L.monthLabel(x.ym)}</th><td>${fmt(x.rows)}</td><td>${fmt(x.reports)}</td><td>${fmt(x.inquiries)}</td></tr>`).join('')}</tbody></table></div></details>`;
+    <tbody>${byMonth.map(x => `<tr><th>${L.monthLabel(x.ym)}${S.outputs.some(o => o.id === x.ym) ? ' <span class="tag">מאקסל</span>' : ''}</th><td>${fmt(x.rows)}</td><td>${fmt(x.reports)}</td><td>${fmt(x.inquiries)}</td></tr>`).join('')}</tbody></table></div></details>`;
   const search = `${outTable}<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
   if (wide) return `
     <div class="section-head"><h2>צוות וידע</h2></div>${search}
@@ -723,9 +734,40 @@ async function importSite(d, fileName) {
   };
 }
 
+/** קובץ התפוקה החודשי של האתר (output_YYYY-MM.xlsx): תצוגה מקדימה ושמירה. */
+async function importOutputXlsx(f) {
+  if (!S.site) return toast('קודם טוענים את קובץ »ייצוא לתכנון« מהאתר: ממנו האפליקציה יודעת מי העובדים והמשרדים', 'err');
+  let parsed;
+  try { parsed = SITE.parseOutputSheets(await XL.readXlsx(await f.arrayBuffer()), S.site.data, XL.cellDay); }
+  catch (e) { console.warn(e); return toast('לא הצלחתי לקרוא את קובץ האקסל', 'err'); }
+  if (!parsed || !parsed.months.length) return toast('לא מצאתי בקובץ גיליון עם העמודות תאריך / עובד / סוג / עיר / כמות. זה קובץ התפוקה החודשי מהאתר (output_חודש.xlsx)?', 'err');
+  const exists = parsed.months.filter(m => S.outputs.some(o => o.id === m.ym));
+  const bad = [...parsed.badNames.map(([n, c]) => `עובד „${n}" (${c} שורות)`), ...parsed.badCities.map(([n, c]) => `עיר „${n}" (${c} שורות)`)];
+  const dlg = openDialog(`
+    <h2>טעינת תפוקה מאקסל</h2>
+    <p class="small">${esc(f.name)} · גיליון „${esc(parsed.sheet)}" · ${fmt(parsed.rowsRead)} שורות</p>
+    <table class="team-table"><thead><tr><th>חודש</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
+      <tbody>${parsed.months.map(m => `<tr><th>${L.monthLabel(m.ym)}</th><td>${m.days}</td><td>${fmt(m.reports)}</td><td>${fmt(m.inquiries)}</td></tr>`).join('')}</tbody></table>
+    ${bad.length ? `<p class="banner warn small">לא הותאמו לנתוני האתר ולכן לא ייטענו: ${esc(bad.join(' · '))}</p>` : '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>'}
+    ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))} כבר נטען מאקסל קודם, ויוחלף.</p>` : ''}
+    <p class="small muted">לכל עובד ויום שבקובץ, הנתונים מהקובץ מחליפים את מה שהגיע מהאתר, כך ששום יום לא נספר פעמיים. אפשר להסיר את הקובץ אחר כך ב„עוד".</p>
+    <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-ok]').onclick = async () => {
+    await db.putMany('output_import', parsed.months.map(m => ({ id: m.ym, file: f.name, rows: m.rows, reports: m.reports, inquiries: m.inquiries, updated_at: db.nowIso() })));
+    await loadAll();
+    dlg.close();
+    toast(`נטענה תפוקה: ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, 'ok');
+    render();
+  };
+}
+
 async function doRestore() {
-  const f = await pickFile('.json,application/json');
+  const f = await pickFile('.json,application/json,.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   if (!f) return;
+  const head = new Uint8Array(await f.slice(0, 2).arrayBuffer());
+  if (/\.xlsx$/i.test(f.name) || (head[0] === 0x50 && head[1] === 0x4b)) return importOutputXlsx(f);
+  if (/\.xls$/i.test(f.name)) return toast('קובץ ‎.xls ישן: פותחים באקסל ושומרים בשם כ-‎.xlsx', 'err');
   let payload;
   try { payload = JSON.parse(await f.text()); } catch { return toast('הקובץ לא נקרא. האם זה הקובץ הנכון?', 'err'); }
   if (SITE.isSiteExport(payload)) return importSite(payload, f.name);
@@ -864,6 +906,13 @@ async function onAct(act, el) {
       if (!name || !name.trim()) return;
       await db.put('offices', { ...o, name: name.trim() });
       S.offices = await db.all('offices'); render();
+      break;
+    }
+    case 'output-del': {
+      const o = S.outputs.find(x => x.id === el.dataset.id);
+      if (!o || !confirm(`להסיר את התפוקה של ${L.monthLabel(o.id)} שנטענה מאקסל? (נתוני האתר עצמם לא משתנים)`)) return;
+      await db.put('output_import', { ...o, rows: [], deleted: true });
+      await loadAll(); render();
       break;
     }
     case 'snap-del': {

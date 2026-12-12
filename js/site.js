@@ -153,3 +153,71 @@ export function outputByMonth(d) {
   }
   return [...m.values()].sort((a, b) => b.ym.localeCompare(a.ym));
 }
+
+/* ---------- קובץ התפוקה החודשי של האתר (output_YYYY-MM.xlsx, גיליון „פירוט יומי") ---------- */
+
+const norm = s => String(s ?? '').replace(/[׳'`’]/g, '׳').replace(/[״"”]/g, '״').replace(/\s+/g, ' ').trim();
+
+/**
+ * מזהה את גיליון הפירוט היומי (כותרות: תאריך, עובד, סוג, עיר, כמות) ומתאים שמות עובדים, ערים וסוגי עבודה לנתוני האתר.
+ * cellDay: ממיר תא לתאריך. מחזיר לכל חודש את השורות [day, emp, kind, city, qty, type], ומה לא הותאם.
+ */
+export function parseOutputSheets(sheets, d, cellDay) {
+  let sheet = null, col = null;
+  for (const sh of sheets) {
+    for (let r = 0; r < Math.min(10, sh.rows.length) && !col; r++) {
+      const h = (sh.rows[r] || []).map(norm);
+      const at = name => h.findIndex(x => x === name);
+      if (at('תאריך') >= 0 && at('עובד') >= 0 && at('כמות') >= 0) { sheet = sh; col = { row: r, day: at('תאריך'), emp: at('עובד'), kind: at('סוג'), city: at('עיר'), qty: at('כמות') }; }
+    }
+    if (col) break;
+  }
+  if (!col) return null;
+  const empBy = new Map(d.employees.map(e => [norm(e.name), e.id]));
+  const cityBy = new Map((d.cities || []).map(c => [norm(c.name), c.id]));
+  const typeBy = new Map((d.task_types || []).map(t => [norm(t.name), t.id]));
+  const months = new Map(), badNames = new Map(), badCities = new Map(), otherTypes = new Set();
+  let rowsRead = 0;
+  for (const r of sheet.rows.slice(col.row + 1)) {
+    const day = cellDay(r?.[col.day]);
+    const name = norm(r?.[col.emp]);
+    if (!day || !name) continue;
+    rowsRead++;
+    const emp = empBy.get(name);
+    if (emp == null) { badNames.set(name, (badNames.get(name) || 0) + 1); continue; }
+    const k = norm(r[col.kind]);
+    const kind = k === 'דוחות' ? 'reports' : k === 'פניות' ? 'inquiries' : 'custom';
+    let city = null;
+    if (kind === 'reports') {
+      const cn = norm(r[col.city]);
+      city = cityBy.get(cn) ?? null;
+      if (city == null) { badCities.set(cn || '(בלי עיר)', (badCities.get(cn || '(בלי עיר)') || 0) + 1); continue; }
+    }
+    if (kind === 'custom') otherTypes.add(k);
+    const q = r[col.qty];
+    const qty = q === '' || q == null || isNaN(Number(q)) ? null : Number(q);
+    const ym = day.slice(0, 7);
+    if (!months.has(ym)) months.set(ym, []);
+    months.get(ym).push([day, emp, kind, city, qty, kind === 'custom' ? typeBy.get(k) ?? null : null]);
+  }
+  const sum = (list, kind) => list.filter(t => t[2] === kind).reduce((a, t) => a + (t[4] || 0), 0);
+  return {
+    sheet: sheet.name, rowsRead,
+    months: [...months].sort().map(([ym, rows]) => ({ ym, rows, reports: sum(rows, 'reports'), inquiries: sum(rows, 'inquiries'), days: new Set(rows.map(t => t[0])).size })),
+    badNames: [...badNames], badCities: [...badCities], otherTypes: [...otherTypes],
+  };
+}
+
+/**
+ * נתוני האתר + קובצי תפוקה שנטענו: לכל עובד ויום שמופיעים בקובץ, השורות מהקובץ מחליפות את מה שבנתוני האתר
+ * (כך אותו יום לא נספר פעמיים). imports: [{ id: 'YYYY-MM', rows }].
+ */
+export function mergeOutput(d, imports) {
+  const live = (imports || []).filter(x => !x.deleted && x.rows?.length);
+  if (!live.length) return d;
+  const rows = live.flatMap(x => x.rows);
+  const keys = new Set(rows.map(t => t[0] + '|' + t[1]));
+  const tasks = [...(d.tasks || []).filter(t => !keys.has(t[0] + '|' + t[1])), ...rows].sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
+  const from = rows.reduce((m, t) => t[0] < m ? t[0] : m, d.range?.from || '9999');
+  return { ...d, tasks, range: { ...d.range, from } };
+}

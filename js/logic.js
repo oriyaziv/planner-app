@@ -174,7 +174,7 @@ export function planMerge(local, incoming, stores) {
 }
 
 export const STORE_LABELS = {
-  offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא', emp_prefs: 'הגדרות עובדים',
+  offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא', emp_prefs: 'הגדרות עובדים', output_import: 'תפוקה מאקסל',
   site_snapshot: 'נתוני אתר', plans: 'תוכניות', settings: 'הגדרות',
 };
 
