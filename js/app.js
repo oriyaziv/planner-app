@@ -5,7 +5,7 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.5.2';
+const APP_VERSION = '0.5.3';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -409,11 +409,16 @@ function teamView({ wide = false } = {}) {
   const pct = a => a ? `${Math.round(a.rate * 100)}%` : '—';
   const outs = c => c.outputs.length ? c.outputs.filter(o => o.kind === 'reports').slice(0, 3).map(o => `${esc(o.name)} <b>${o.avg}</b>`).join(' · ') : '<span class="muted">אין נתוני תפוקה</span>';
   const knows = c => c.topics.length ? c.topics.map(t => `<span class="chip-s ${t.proficient ? 'pro' : ''}" title="${t.proficient ? 'שולט' : 'עבר הדרכה'}">${esc(t.name)}</span>`).join('') : '<span class="muted small">אין סימונים</span>';
-  const search = `<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
+  const byMonth = SITE.outputByMonth(S.site.data).filter(x => x.ym <= S.site.data.today.slice(0, 7));
+  const outTable = `<details class="out-month"><summary>תפוקה שנטענה מהאתר, לפי חודש (${byMonth.length ? `${L.monthLabel(byMonth.at(-1).ym)} – ${L.monthLabel(byMonth[0].ym)}` : 'אין'})</summary>
+    <p class="muted small">אמור להתאים לקובץ התפוקה החודשי של האתר (גיליון „פירוט יומי"). אין צורך להעלות את האקסל: הנתונים מגיעים בקובץ »ייצוא לתכנון«.</p>
+    <div class="team-table-wrap"><table class="team-table"><thead><tr><th>חודש</th><th>שורות</th><th>דוחות</th><th>פניות</th></tr></thead>
+    <tbody>${byMonth.map(x => `<tr><th>${L.monthLabel(x.ym)}</th><td>${fmt(x.rows)}</td><td>${fmt(x.reports)}</td><td>${fmt(x.inquiries)}</td></tr>`).join('')}</tbody></table></div></details>`;
+  const search = `${outTable}<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
   if (wide) return `
     <div class="section-head"><h2>צוות וידע</h2></div>${search}
     <p class="muted small">מסלול: על מה העובד עובד כברירת מחדל. „אוטומטי" = לפי מה שעשה ברוב הימים בחודשיים האחרונים. בתוך מסלול הדוחות, ההצעה היומית בוחרת בין שני המשרדים שלו מהאתר.</p>
-    <div class="team-table-wrap"><table class="team-table"><thead><tr><th>עובד</th><th>מסלול</th><th>משרדים (מהאתר)</th><th>פניות ליום</th><th>דוחות ליום, לפי משרד</th><th>יודע</th><th>ימי עבודה ב-14 יום</th><th>אחוז הגעה</th></tr></thead>
+    <div class="team-table-wrap team-main"><table class="team-table"><thead><tr><th>עובד</th><th>מסלול</th><th>משרדים (מהאתר)</th><th>פניות ליום</th><th>דוחות ליום, לפי משרד</th><th>יודע</th><th>ימי עבודה ב-14 יום</th><th>אחוז הגעה</th></tr></thead>
     <tbody>${cards.map(c => `<tr><th>${esc(c.name)}${c.groups.length ? `<div class="muted small">${esc(c.groups.join(', '))}</div>` : ''}</th>
       <td>${trackSel(c)}<div>${trackHint(c)}</div></td><td>${offs(c)}</td><td class="nowrap">${rateOf(c, 'inquiries')}</td><td>${outs(c)}</td>
       <td class="chips-cell">${knows(c)}</td><td>${c.upcoming.length}</td><td>${pct(c.arrival)}</td></tr>`).join('')}</tbody></table></div>`;

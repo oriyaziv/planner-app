@@ -140,3 +140,16 @@ export function employeeCard(ix, e) {
     defaultOffice: cities.find(c => c.is_default)?.name ?? null,
   };
 }
+
+/** סיכום התפוקה שנטענה, לפי חודש: מספר רשומות, סה״כ דוחות וסה״כ פניות (להשוואה מול קובץ התפוקה של האתר). */
+export function outputByMonth(d) {
+  const m = new Map();
+  for (const [day, , kind, , qty] of d.tasks || []) {
+    const ym = day.slice(0, 7);
+    const x = m.get(ym) || { ym, rows: 0, reports: 0, inquiries: 0 };
+    x.rows++;
+    if (kind === 'reports') x.reports += qty || 0; else if (kind === 'inquiries') x.inquiries += qty || 0;
+    m.set(ym, x);
+  }
+  return [...m.values()].sort((a, b) => b.ym.localeCompare(a.ym));
+}

@@ -293,3 +293,5 @@ table.team-table tbody th:first-child { box-shadow: inset -1px 0 0 var(--border)
 html[dir="rtl"] table.team-table tbody th:first-child { box-shadow: inset 1px 0 0 var(--border); }
 /* טבלת העדיפות במחשב: הכותרת נשארת למעלה בגלילת העמוד */
 table.prio thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
+.out-month { margin-bottom: .75rem; } .out-month summary { cursor: pointer; font-weight: 600; font-size: .9rem; padding: .3rem 0; }
+.out-month .team-table-wrap { max-width: 420px; }
