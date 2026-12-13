@@ -227,22 +227,30 @@ export function workdaysIn(from, to, workDays = [0, 1, 2, 3, 4]) {
 }
 
 /**
- * כמה טופל בין כל שני עדכוני עומס רצופים של כל משרד (ושל הפניות).
- * טופלו = סך הירידות בכל חודש כניסה; נכנסו = סך העליות (בעיקר החודש הנוכחי).
+ * כמה נכנס וכמה טופל בין כל שני עדכוני עומס רצופים של כל משרד (ושל הפניות).
+ * outputOf(key, from, to): כמה טופל לפי התפוקה שנטענה (ימים from < day <= to), או null אם אין תפוקה לתקופה.
+ * עם תפוקה: טופלו = התפוקה, נכנסו = טופלו + השינוי במלאי.
+ * בלי תפוקה: הערכה מהמלאי בלבד — ירידות בחודשי כניסה = טופלו, עליות = נכנסו (שניהם „לפחות", כי
+ * תיקים שנכנסו וטופלו באותו חודש כניסה מקזזים זה את זה).
  * מעבר ממאגר לטיפול לא משנה את סך החודש ולכן לא נספר.
  */
-export function progressIntervals(backlog) {
+export function progressIntervals(backlog, outputOf = null) {
   const out = [];
   for (const [key, list] of groupSnapshots(backlog)) {
     const asc = list.slice().reverse();
     for (let i = 1; i < asc.length; i++) {
       const a = snapMonths(asc[i - 1]), b = snapMonths(asc[i]);
-      let done = 0, added = 0;
+      let low = 0, lowAdded = 0;
       for (const ym of new Set([...Object.keys(a), ...Object.keys(b)])) {
         const d = (b[ym] || 0) - (a[ym] || 0);
-        if (d < 0) done -= d; else added += d;
+        if (d < 0) low -= d; else lowAdded += d;
       }
-      out.push({ key, kind: asc[i].kind, office_id: asc[i].office_id, from: asc[i - 1].date, to: asc[i].date, done, added });
+      const from = asc[i - 1].date, to = asc[i].date;
+      const stock = lowAdded - low;
+      const q = outputOf ? outputOf(key, from, to) : null;
+      const src = q == null ? 'stock' : 'output';
+      const done = q == null ? low : Math.max(q, low);
+      out.push({ key, kind: asc[i].kind, office_id: asc[i].office_id, from, to, done, added: done + stock, stock, src, low });
     }
   }
   return out;
@@ -253,10 +261,11 @@ export function progressSummary(intervals, since, workDays) {
   const iv = intervals.filter(x => !since || x.to > since);
   const byKey = new Map(), byDate = new Map();
   for (const x of iv) {
-    const k = byKey.get(x.key) || { key: x.key, kind: x.kind, office_id: x.office_id, done: 0, added: 0, from: x.from, to: x.to };
-    k.done += x.done; k.added += x.added; if (x.from < k.from) k.from = x.from; if (x.to > k.to) k.to = x.to;
+    const k = byKey.get(x.key) || { key: x.key, kind: x.kind, office_id: x.office_id, done: 0, added: 0, stock: 0, est: false, from: x.from, to: x.to };
+    k.done += x.done; k.added += x.added; k.stock += x.stock; if (x.src === 'stock') k.est = true; if (x.from < k.from) k.from = x.from; if (x.to > k.to) k.to = x.to;
     byKey.set(x.key, k);
-    const d = byDate.get(x.to) || { to: x.to, from: x.from, rep: 0, repAdded: 0, inq: 0, inqAdded: 0, items: [] };
+    const d = byDate.get(x.to) || { to: x.to, from: x.from, rep: 0, repAdded: 0, inq: 0, inqAdded: 0, est: false, items: [] };
+    if (x.src === 'stock') d.est = true;
     if (x.from < d.from) d.from = x.from;
     if (x.kind === 'inquiries') { d.inq += x.done; d.inqAdded += x.added; } else { d.rep += x.done; d.repAdded += x.added; }
     d.items.push(x);
@@ -267,7 +276,35 @@ export function progressSummary(intervals, since, workDays) {
   const dates = [...byDate.values()].sort((a, b) => b.to.localeCompare(a.to));
   const from = iv.length ? iv.reduce((m, x) => (x.from < m ? x.from : m), iv[0].from) : null;
   const to = iv.length ? iv.reduce((m, x) => (x.to > m ? x.to : m), iv[0].to) : null;
-  const tot = kind => { const ks = [...byKey.values()].filter(k => (kind === 'inquiries') === (k.kind === 'inquiries')); return { done: ks.reduce((a, k) => a + k.done, 0), added: ks.reduce((a, k) => a + k.added, 0) }; };
+  const tot = kind => { const ks = [...byKey.values()].filter(k => (kind === 'inquiries') === (k.kind === 'inquiries')); return { done: ks.reduce((a, k) => a + k.done, 0), added: ks.reduce((a, k) => a + k.added, 0), stock: ks.reduce((a, k) => a + k.stock, 0), est: ks.some(k => k.est) }; };
   const wd = from ? workdaysIn(from, to, workDays) : 0;
   return { byKey, dates, from, to, wd, reports: tot('reports'), inquiries: tot('inquiries') };
 }
+
+/** תפוקה לפי משרד ויום מנתוני האתר: מפתח backlogKey → [[day, qty], ...]; ועד איזה יום הנתונים מלאים. */
+export function outputIndex(siteData, offices) {
+  if (!siteData) return null;
+  const bySite = new Map(offices.filter(o => o.site_id != null).map(o => [Number(o.site_id), o.id]));
+  const m = new Map();
+  const linked = new Set([backlogKey('inquiries', null), ...[...bySite.values()].map(id => backlogKey('reports', id))]);
+  for (const [day, , kind, city, qty] of siteData.tasks || []) {
+    if (qty == null || (kind !== 'reports' && kind !== 'inquiries')) continue;
+    const oid = kind === 'inquiries' ? null : bySite.get(Number(city));
+    if (kind === 'reports' && !oid) continue;
+    const k = backlogKey(kind, oid);
+    if (!m.has(k)) m.set(k, new Map());
+    const dm = m.get(k); dm.set(day, (dm.get(day) || 0) + Number(qty));
+  }
+  const from = siteData.range?.from || null;
+  const until = (siteData.today || siteData.generated_at || '').slice(0, 10) || null;
+  return {
+    from, until,
+    outputOf(key, a, b) {
+      if (!linked.has(key) || !from || !until || a < addDaysStr(from, -1) || b > until) return null;
+      const dm = m.get(key); if (!dm) return 0;
+      let n = 0; for (const [day, q] of dm) if (day > a && day <= b) n += q;
+      return n;
+    },
+  };
+}
+function addDaysStr(s, n) { const d = parseDay(s); d.setDate(d.getDate() + n); return todayStr(d); }

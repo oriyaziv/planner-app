@@ -336,7 +336,15 @@ body.phone .h-table thead th { white-space: normal; }
 .progress .team-table-wrap, .progress-panel .team-table-wrap { max-height: none; }
 body.phone .progress .mb-table th, body.phone .progress .mb-table td { padding: .3rem .2rem; font-size: .82rem; }
 body.phone .progress .mb-table thead th { white-space: normal; }
-body.phone .tiles { grid-template-columns: repeat(3, 1fr); }
 body.phone .tile b { font-size: 1.3rem; }
 body.phone .mbreak .mb-table th, body.phone .mbreak .mb-table td { padding: .3rem .3rem; }
 .panel.priority { overflow-x: auto; min-width: 0; }
+.chip-sep { width: 1px; background: var(--border); margin: 0 .2rem; }
+.tile.wide { gap: .25rem; }
+.tile.wide small { font-weight: 700; color: inherit; font-size: .95rem; }
+.tl-row { display: flex; justify-content: space-between; align-items: baseline; gap: .5rem; }
+.tl-row span:first-child { color: var(--muted); font-size: .85rem; }
+.tl-row b { font-size: 1.3rem; }
+body.phone .tiles { grid-template-columns: repeat(2, 1fr); }
+.est { color: var(--orange); font-weight: 700; margin-inline-end: .1rem; }
+.how p { margin: .3rem 0; }
