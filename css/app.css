@@ -352,3 +352,9 @@ body.phone .tiles { grid-template-columns: repeat(2, 1fr); }
 .per.bad, span.bad { color: var(--red); }
 .per.good, span.good { color: var(--green); }
 .emp-table td, .off-table td { vertical-align: top; }
+/* הזנה מצטברת */
+table.entry .cdiff { font-size: .7rem; color: var(--muted); min-height: .9rem; line-height: .9rem; white-space: nowrap; }
+table.entry input.num.bad { background: color-mix(in srgb, var(--red) 15%, transparent); border-color: var(--red); }
+table.entry input.num.bad + .cdiff { color: var(--red); }
+table.entry th.m small { font-weight: 400; opacity: .7; }
+.cum-toggle { margin: .3rem 0; }
