@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.6.4';
+const APP_VERSION = '0.7.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -20,6 +20,7 @@ const DEFAULT_SETTINGS = {
 };
 const TABS = [
   { id: 'load', label: 'עומס', icon: '📊' },
+  { id: 'done', label: 'בוצע', icon: '✅' },
   { id: 'plan', label: 'תכנון', icon: '🗓' },
   { id: 'forecast', label: 'תחזית', icon: '📉' },
   { id: 'team', label: 'צוות', icon: '👥' },
@@ -28,7 +29,8 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
-  openCards: new Set(),
+  progDays: 30, progOpen: new Set(),
+  openCards: new Set(), openHist: new Set(), histAll: new Set(),
   offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
@@ -150,12 +152,36 @@ function monthBreakdown(r) {
   const rep = r.kind === 'reports';
   const pool = r.cur.months || {}, tr = r.cur.treat || {};
   const t = r.th || th();
-  const rows = r.months.map(m => `<tr class="lvl-${L.levelFor(m.age, t)}"><th>${L.monthLabel(m.ym)}</th>${rep ? `<td>${fmt(Number(pool[m.ym]) || 0)}</td><td>${fmt(Number(tr[m.ym]) || 0)}</td>` : ''}<td><b>${fmt(m.n)}</b></td><td class="lvl-text">${m.age} יום</td></tr>`).join('');
+  const rows = r.months.map(m => `<tr class="lvl-${L.levelFor(m.age, t)}"><th>${L.monthLabel(m.ym, !isDesktop())}</th>${rep ? `<td>${fmt(Number(pool[m.ym]) || 0)}</td><td>${fmt(Number(tr[m.ym]) || 0)}</td>` : ''}<td><b>${fmt(m.n)}</b></td><td class="lvl-text">${m.age} יום</td></tr>`).join('');
   return `<div class="mbreak"><table class="mb-table">
     <thead><tr><th>חודש כניסה</th>${rep ? '<th>במאגר</th><th>בטיפול</th>' : ''}<th>${rep ? 'סה״כ' : 'פתוחות'}</th><th>גיל</th></tr></thead>
     <tbody>${rows}</tbody>
     <tfoot><tr><th>סה״כ</th>${rep ? `<td>${fmt(r.pool)}</td><td>${fmt(r.treat)}</td>` : ''}<td><b>${fmt(r.total)}</b></td><td></td></tr></tfoot>
   </table><div class="muted small">נכון ל-${L.dayLabel(r.cur.date)}</div></div>`;
+}
+/** היסטוריית עדכונים של משרד: כל תאריך שבו המספרים השתנו. לחיצה על שורה מציגה את הפירוט של אותו יום. */
+function historyBlock(r) {
+  const key = cardKey(r);
+  const t = r.th || th();
+  const hist = L.officeHistory(S.backlog, r.kind, r.office?.id ?? null, t);
+  if (!hist.length) return '';
+  const all = S.histAll.has(key);
+  const shown = all ? hist : hist.slice(0, 8);
+  const rows = shown.map(h => {
+    const hk = key + '@' + h.date;
+    const open = S.openHist.has(hk);
+    const d = h.delta === null ? '<span class="muted">ראשון</span>' : h.delta === 0 ? '<span class="muted">0</span>' : `<span class="delta ${h.delta > 0 ? 'up' : 'down'}">${h.delta > 0 ? '▲' : '▼'} ${fmt(Math.abs(h.delta))}</span>`;
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="hist-toggle" data-key="${esc(hk)}"><th>${L.dayLabel(h.date)} <span class="muted">${open ? '▴' : '▾'}</span></th><td><b>${fmt(h.total)}</b></td><td>${d}</td><td>${fmt(h.overOrange)}</td><td>${fmt(h.overRed)}</td><td class="lvl-${h.level}"><span class="lvl-text">${h.oldestMonth ? h.oldestAge + ' יום' : '—'}</span></td></tr>
+      ${open ? `<tr class="hdet"><td colspan="6">${monthBreakdown({ ...r, ...h, cur: h.snap })}</td></tr>` : ''}`;
+  }).join('');
+  return `<div class="mhist"><h4>היסטוריית עדכונים</h4>
+    <table class="mb-table h-table">
+      <thead><tr><th>תאריך</th><th>סה״כ</th><th>שינוי</th><th title="מעל ${t.orange} יום">ישנים</th><th title="מעל ${t.red} יום">ישנים מאוד</th><th>הישן ביותר</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    ${hist.length > 8 ? `<button class="btn sm ghost" data-act="hist-all" data-key="${esc(key)}">${all ? 'הצגת פחות' : `הצגת כל ${hist.length} העדכונים`}</button>` : ''}
+    <div class="muted small">מוצגים רק ימים שבהם המספרים של ${r.kind === 'inquiries' ? 'הפניות' : 'המשרד'} השתנו. לחיצה על תאריך מציגה את הפירוט לפי חודש באותו יום.</div>
+  </div>`;
 }
 const cardKey = r => r.kind === 'inquiries' ? 'inquiries' : r.office.id;
 
@@ -174,7 +200,7 @@ function loadCard(r, rank) {
     </div>
     ${ageBar(r)}
     <div class="lc-foot">${esc(L.explainRow(r, th()))}${r.score ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : ''}<span class="lc-more">${S.openCards.has(cardKey(r)) ? 'סגירה ▴' : 'פירוט לפי חודש ▾'}</span></div>
-    ${S.openCards.has(cardKey(r)) ? monthBreakdown(r) : ''}
+    ${S.openCards.has(cardKey(r)) ? monthBreakdown(r) + historyBlock(r) : ''}
   </article>`;
 }
 
@@ -530,6 +556,54 @@ function historyView() {
   </section>`;
 }
 
+/* ---------- בוצע: כמה טופל לפי עדכוני העומס ---------- */
+const PERIODS = [[7, 'שבוע'], [30, 'חודש'], [90, '3 חודשים'], [0, 'הכול']];
+const fmt1 = n => n === null || n === undefined ? '—' : (Math.round(n * 10) / 10).toLocaleString('he-IL');
+
+function progressView() {
+  const wdays = S.settings.work_days || [0, 1, 2, 3, 4];
+  const since = S.progDays ? (() => { const d = new Date(); d.setDate(d.getDate() - S.progDays); return L.todayStr(d); })() : null;
+  const P = L.progressSummary(L.progressIntervals(S.backlog), since, wdays);
+  const nameOf = k => k.startsWith('inquiries') ? 'פניות' : (S.offices.find(o => o.id === k.split('|')[1])?.name || 'משרד שנמחק');
+  const chips = `<div class="chips">${PERIODS.map(([d, l]) => `<button class="chip ${S.progDays === d ? 'on' : ''}" data-act="prog-period" data-days="${d}">${l}</button>`).join('')}</div>`;
+  const head = `<div class="section-head"><h2>מה בוצע</h2>${chips}</div>`;
+  if (!P.dates.length) return `${head}<div class="empty-state"><p>${S.backlog.length ? 'אין עדכונים בתקופה הזו.' : 'עוד לא הוזן עומס.'}</p><p class="muted">החישוב מבוסס על עדכוני העומס שלך: כמה ירד מכל חודש כניסה בין עדכון לעדכון. צריך לפחות שני עדכונים.</p></div>`;
+  const per = (n, wd) => wd ? fmt1(n / wd) : '—';
+  const offices = [...P.byKey.values()].filter(k => k.kind !== 'inquiries').sort((a, b) => b.done - a.done);
+  const inq = [...P.byKey.values()].find(k => k.kind === 'inquiries');
+  const orow = k => `<tr><th>${esc(nameOf(k.key))}</th><td><b>${fmt(k.done)}</b></td><td>${per(k.done, k.wd)}</td><td>${fmt(k.added)}</td><td>${netChip(k.added - k.done)}</td></tr>`;
+  const dateRows = P.dates.map(d => {
+    const open = S.progOpen.has(d.to);
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${d.to}"><th>${shortDay(d.from)}–${shortDay(d.to)} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${d.wd}</td><td><b>${fmt(d.rep)}</b></td><td>${per(d.rep, d.wd)}</td><td>${fmt(d.repAdded)}</td><td><b>${fmt(d.inq)}</b></td><td>${per(d.inq, d.wd)}</td></tr>
+    ${open ? `<tr class="hdet"><td colspan="7"><table class="mb-table"><thead><tr><th>משרד</th><th>טופלו</th><th>ליום עבודה</th><th>נכנסו</th></tr></thead><tbody>${d.items.slice().sort((a, b) => b.done - a.done).map(x => `<tr><th>${esc(nameOf(x.key))}</th><td><b>${fmt(x.done)}</b></td><td>${per(x.done, L.workdaysIn(x.from, x.to, wdays))}</td><td>${fmt(x.added)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
+  }).join('');
+  return `${head}
+  <div class="muted small">מ-${L.dayLabel(P.from)} עד ${L.dayLabel(P.to)} · ${P.wd} ימי עבודה</div>
+  <div class="tiles">
+    <div class="tile"><b>${fmt(P.reports.done)}</b><small>דוחות טופלו</small><span>${per(P.reports.done, P.wd)} ליום עבודה</span></div>
+    <div class="tile"><b>${fmt(P.inquiries.done)}</b><small>פניות טופלו</small><span>${per(P.inquiries.done, P.wd)} ליום עבודה</span></div>
+    <div class="tile"><b>${fmt(P.reports.added)}</b><small>דוחות נכנסו</small><span>${netChip(P.reports.added - P.reports.done)}</span></div>
+  </div>
+  <h3 class="sub-h">לפי משרד</h3>
+  <div class="team-table-wrap"><table class="mb-table">
+    <thead><tr><th>משרד</th><th>טופלו</th><th>ליום עבודה</th><th>נכנסו</th><th>שינוי</th></tr></thead>
+    <tbody>${offices.map(orow).join('')}</tbody>
+    <tfoot><tr><th>סה״כ</th><td><b>${fmt(P.reports.done)}</b></td><td>${per(P.reports.done, P.wd)}</td><td>${fmt(P.reports.added)}</td><td>${netChip(P.reports.added - P.reports.done)}</td></tr>
+    ${inq ? orow(inq).replace('<tr>', '<tr class="sep">') : ''}</tfoot>
+  </table></div>
+  <h3 class="sub-h">לפי עדכון</h3>
+  <div class="team-table-wrap"><table class="mb-table h-table">
+    <thead><tr><th>תקופה</th><th>ימי עבודה</th><th>דוחות טופלו</th><th>ליום</th><th>דוחות נכנסו</th><th>פניות טופלו</th><th>ליום</th></tr></thead>
+    <tbody>${dateRows}</tbody>
+  </table></div>
+  <p class="muted small">טופלו = כמה ירד מכל חודש כניסה בין עדכון לעדכון. נכנסו = כמה נוסף (בדרך כלל בחודש הנוכחי). מעבר ממאגר לטיפול לא נספר. ימי עבודה לפי ההגדרות (בלי חגים). התקופה כוללת עדכונים שהסתיימו בה.</p>`;
+}
+const shortDay = d => { const [, m, dd] = d.split('-').map(Number); return `${dd}.${m}`; };
+function netChip(n) {
+  if (!n) return '<span class="muted">0</span>';
+  return `<span class="delta ${n > 0 ? 'up' : 'down'}">${n > 0 ? '▲' : '▼'} ${fmt(Math.abs(n))}</span>`;
+}
+
 function renderPhone(app) {
   document.body.className = 'phone';
   if (S.entryOpen) {
@@ -541,7 +615,7 @@ function renderPhone(app) {
     return;
   }
   const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'load';
-  const body = tab === 'load' ? phoneLoad() : tab === 'more' ? moreView() : tab === 'team' ? teamView() : tab === 'plan' ? PUI.phonePlanView() : PUI.forecastView();
+  const body = tab === 'load' ? phoneLoad() : tab === 'done' ? `<section class="panel progress">${progressView()}</section>` : tab === 'more' ? moreView() : tab === 'team' ? teamView() : tab === 'plan' ? PUI.phonePlanView() : PUI.forecastView();
   app.innerHTML = `
     <header class="phone-top"><h1>תכנון מחלקה</h1><div class="stats">${statusLine()}</div></header>
     <main class="phone-main">${body}</main>
@@ -581,10 +655,11 @@ function renderDesktop(app) {
           <td>${i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button></th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
           <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
-          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}${S.openCards.has(cardKey(r)) ? monthBreakdown(r) : ''}</td></tr>`).join('')}</tbody></table>
+          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}${S.openCards.has(cardKey(r)) ? monthBreakdown(r) + historyBlock(r) : ''}</td></tr>`).join('')}</tbody></table>
         <p class="muted small">ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
+    <section class="panel span3 progress-panel">${progressView()}</section>
     <section class="panel span3 forecast-panel">${PUI.forecastView({ wide: true })}</section>
     <section class="panel span3 board-panel">${PUI.boardView()}</section>
     <section class="panel span3 team-panel">${teamView({ wide: true })}</section>
@@ -860,7 +935,11 @@ async function onAct(act, el) {
     case 'entry-open': S.draft = newDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
     case 'entry-close': S.draft = null; S.entryOpen = false; render(); break;
     case 'entry-reset': S.draft = null; render(); break;
-    case 'card-toggle': { const k = el.dataset.key; S.openCards.has(k) ? S.openCards.delete(k) : S.openCards.add(k); render(); break; }
+    case 'prog-period': S.progDays = Number(el.dataset.days); render(); break;
+    case 'prog-toggle': { const k = el.dataset.key; S.progOpen.has(k) ? S.progOpen.delete(k) : S.progOpen.add(k); render(); break; }
+    case 'hist-toggle': { const k = el.dataset.key; S.openHist.has(k) ? S.openHist.delete(k) : S.openHist.add(k); render(); break; }
+    case 'hist-all': { const k = el.dataset.key; S.histAll.has(k) ? S.histAll.delete(k) : S.histAll.add(k); render(); break; }
+    case 'card-toggle': { if (el.tagName === 'ARTICLE' && window.event?.target?.closest?.('.mbreak, .mhist')) break; const k = el.dataset.key; S.openCards.has(k) ? S.openCards.delete(k) : S.openCards.add(k); render(); break; }
     case 'entry-save': await saveDraft(); break;
     case 'entry-more-months': S.draft.extra++; $('#entry-table').innerHTML = entryTable(); break;
     case 'backup': await doBackup(); break;

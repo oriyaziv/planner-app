@@ -194,3 +194,80 @@ export function daysSince(iso, now = new Date()) {
   if (!iso) return null;
   return Math.floor((now - new Date(iso)) / DAY);
 }
+
+/**
+ * היסטוריית עדכונים של משרד (או פניות): רק תאריכים שבהם המספרים השתנו מהעדכון הקודם,
+ * מהחדש לישן, עם סיכום ושינוי בסה״כ לעומת העדכון הקודם.
+ */
+export function officeHistory(backlog, kind, officeId, th) {
+  const list = (groupSnapshots(backlog).get(backlogKey(kind, officeId)) || []).slice().reverse();
+  const sig = s => JSON.stringify([Object.entries(s.months || {}).filter(([, n]) => Number(n) > 0).sort(), Object.entries(s.treat || {}).filter(([, n]) => Number(n) > 0).sort()]);
+  const out = [];
+  let prevSig = null, prev = null;
+  for (const snap of list) {
+    const g = sig(snap);
+    if (g === prevSig) continue;
+    const s = summarize(snap, th);
+    out.push({ snap, date: snap.date, ...s, delta: prev ? s.total - prev.total : null });
+    prevSig = g; prev = s;
+  }
+  return out.reverse();
+}
+
+/** ימי עבודה בטווח (from, to] — לא כולל את יום ההתחלה, כולל את יום הסיום. */
+export function workdaysIn(from, to, workDays = [0, 1, 2, 3, 4]) {
+  let n = 0;
+  const d = parseDay(from);
+  for (let g = 0; g < 2000; g++) {
+    d.setDate(d.getDate() + 1);
+    if (todayStr(d) > to) break;
+    if (workDays.includes(d.getDay())) n++;
+  }
+  return n;
+}
+
+/**
+ * כמה טופל בין כל שני עדכוני עומס רצופים של כל משרד (ושל הפניות).
+ * טופלו = סך הירידות בכל חודש כניסה; נכנסו = סך העליות (בעיקר החודש הנוכחי).
+ * מעבר ממאגר לטיפול לא משנה את סך החודש ולכן לא נספר.
+ */
+export function progressIntervals(backlog) {
+  const out = [];
+  for (const [key, list] of groupSnapshots(backlog)) {
+    const asc = list.slice().reverse();
+    for (let i = 1; i < asc.length; i++) {
+      const a = snapMonths(asc[i - 1]), b = snapMonths(asc[i]);
+      let done = 0, added = 0;
+      for (const ym of new Set([...Object.keys(a), ...Object.keys(b)])) {
+        const d = (b[ym] || 0) - (a[ym] || 0);
+        if (d < 0) done -= d; else added += d;
+      }
+      out.push({ key, kind: asc[i].kind, office_id: asc[i].office_id, from: asc[i - 1].date, to: asc[i].date, done, added });
+    }
+  }
+  return out;
+}
+
+/** סיכום ביצוע מתאריך since (עדכונים שהסתיימו אחריו): לפי משרד ולפי תאריך עדכון. */
+export function progressSummary(intervals, since, workDays) {
+  const iv = intervals.filter(x => !since || x.to > since);
+  const byKey = new Map(), byDate = new Map();
+  for (const x of iv) {
+    const k = byKey.get(x.key) || { key: x.key, kind: x.kind, office_id: x.office_id, done: 0, added: 0, from: x.from, to: x.to };
+    k.done += x.done; k.added += x.added; if (x.from < k.from) k.from = x.from; if (x.to > k.to) k.to = x.to;
+    byKey.set(x.key, k);
+    const d = byDate.get(x.to) || { to: x.to, from: x.from, rep: 0, repAdded: 0, inq: 0, inqAdded: 0, items: [] };
+    if (x.from < d.from) d.from = x.from;
+    if (x.kind === 'inquiries') { d.inq += x.done; d.inqAdded += x.added; } else { d.rep += x.done; d.repAdded += x.added; }
+    d.items.push(x);
+    byDate.set(x.to, d);
+  }
+  for (const k of byKey.values()) { k.wd = workdaysIn(k.from, k.to, workDays); k.perDay = k.wd ? k.done / k.wd : null; }
+  for (const d of byDate.values()) { d.wd = workdaysIn(d.from, d.to, workDays); }
+  const dates = [...byDate.values()].sort((a, b) => b.to.localeCompare(a.to));
+  const from = iv.length ? iv.reduce((m, x) => (x.from < m ? x.from : m), iv[0].from) : null;
+  const to = iv.length ? iv.reduce((m, x) => (x.to > m ? x.to : m), iv[0].to) : null;
+  const tot = kind => { const ks = [...byKey.values()].filter(k => (kind === 'inquiries') === (k.kind === 'inquiries')); return { done: ks.reduce((a, k) => a + k.done, 0), added: ks.reduce((a, k) => a + k.added, 0) }; };
+  const wd = from ? workdaysIn(from, to, workDays) : 0;
+  return { byKey, dates, from, to, wd, reports: tot('reports'), inquiries: tot('inquiries') };
+}

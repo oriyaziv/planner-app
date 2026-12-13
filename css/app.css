@@ -136,7 +136,7 @@ body.phone { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .phone-main { padding: 1rem; max-width: 640px; margin: 0 auto; }
 .phone-main.sheet { padding-top: .5rem; }
 .sheet-head { display: flex; align-items: center; gap: .25rem; margin-bottom: .5rem; }
-.tabbar { position: fixed; bottom: 0; inset-inline: 0; display: grid; grid-template-columns: repeat(5, 1fr); background: var(--card); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); z-index: 10; }
+.tabbar { position: fixed; bottom: 0; inset-inline: 0; display: grid; grid-template-columns: repeat(6, 1fr); background: var(--card); border-top: 1px solid var(--border); padding-bottom: env(safe-area-inset-bottom); z-index: 10; }
 .tabbar button { border: 0; background: none; padding: .45rem 0 .55rem; min-height: 64px; display: flex; flex-direction: column; align-items: center; gap: .1rem; font-size: .8rem; color: var(--muted); cursor: pointer; }
 .tabbar button .i { font-size: 1.35rem; filter: grayscale(1); opacity: .7; }
 .tabbar button.on { color: var(--primary); font-weight: 700; }
@@ -299,7 +299,7 @@ table.prio thead th { position: sticky; top: 0; z-index: 2; background: var(--ca
 /* פירוט עומס לפי חודש */
 .lcard.clickable { cursor: pointer; }
 .lc-more { float: inline-end; color: var(--accent, #0f766e); font-weight: 600; }
-.mbreak { margin-top: .6rem; }
+.mbreak { margin-top: .6rem; clear: both; }
 .mb-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
 .mb-table th, .mb-table td { white-space: nowrap; padding: .3rem .5rem; text-align: center; border-bottom: 1px solid var(--border); }
 .mb-table th:first-child { text-align: start; font-weight: 600; }
@@ -311,3 +311,32 @@ table.prio thead th { position: sticky; top: 0; z-index: 2; background: var(--ca
 .linkbtn { background: none; border: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; padding: 0; text-align: start; }
 .linkbtn:hover { text-decoration: underline; }
 table.prio .mbreak { max-width: 520px; }
+
+/* בוצע + היסטוריה */
+button.chip { background: var(--card); color: inherit; font: inherit; font-size: .85rem; }
+button.chip.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); font-weight: 700; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: .5rem; margin: .7rem 0; }
+.tile { background: var(--card2); border-radius: var(--radius); padding: .6rem .7rem; display: flex; flex-direction: column; gap: .1rem; }
+.tile b { font-size: 1.6rem; line-height: 1.1; }
+.tile small { color: var(--muted); }
+.tile span { font-size: .85rem; }
+.sub-h { margin: 1rem 0 .4rem; font-size: 1rem; }
+.mb-table tr.sep th, .mb-table tr.sep td { border-top: 1px solid var(--border); }
+.mhist { margin-top: .9rem; }
+.mhist h4 { margin: 0 0 .3rem; font-size: .95rem; }
+.mb-table tr.hrow { cursor: pointer; }
+.mb-table tr.hrow:hover { background: var(--card2); }
+.mb-table tr.hdet > td { background: var(--card2); padding: .4rem .6rem .7rem; }
+.mhist .btn { margin-top: .4rem; }
+.lcard { min-width: 0; }
+.mbreak, .mhist { max-width: 100%; overflow-x: auto; }
+body.phone .h-table th, body.phone .h-table td { padding: .3rem .25rem; font-size: .82rem; }
+body.phone .h-table thead th { white-space: normal; }
+.mb-table tr.hdet > td { white-space: normal; }
+.progress .team-table-wrap, .progress-panel .team-table-wrap { max-height: none; }
+body.phone .progress .mb-table th, body.phone .progress .mb-table td { padding: .3rem .2rem; font-size: .82rem; }
+body.phone .progress .mb-table thead th { white-space: normal; }
+body.phone .tiles { grid-template-columns: repeat(3, 1fr); }
+body.phone .tile b { font-size: 1.3rem; }
+body.phone .mbreak .mb-table th, body.phone .mbreak .mb-table td { padding: .3rem .3rem; }
+.panel.priority { overflow-x: auto; min-width: 0; }
