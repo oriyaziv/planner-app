@@ -295,3 +295,19 @@ html[dir="rtl"] table.team-table tbody th:first-child { box-shadow: inset 1px 0 
 table.prio thead th { position: sticky; top: 0; z-index: 2; background: var(--card); }
 .out-month { margin-bottom: .75rem; } .out-month summary { cursor: pointer; font-weight: 600; font-size: .9rem; padding: .3rem 0; }
 .out-month .team-table-wrap { max-width: 420px; }
+
+/* פירוט עומס לפי חודש */
+.lcard.clickable { cursor: pointer; }
+.lc-more { float: inline-end; color: var(--accent, #0f766e); font-weight: 600; }
+.mbreak { margin-top: .6rem; }
+.mb-table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+.mb-table th, .mb-table td { white-space: nowrap; padding: .3rem .5rem; text-align: center; border-bottom: 1px solid var(--border); }
+.mb-table th:first-child { text-align: start; font-weight: 600; }
+.mb-table thead th { font-size: .8rem; color: var(--muted); font-weight: 600; }
+.mb-table tfoot th, .mb-table tfoot td { border-bottom: 0; border-top: 2px solid var(--border); }
+.mb-table tr.lvl-red th:first-child { box-shadow: inset -4px 0 0 var(--red); }
+.mb-table tr.lvl-orange th:first-child { box-shadow: inset -4px 0 0 var(--orange); }
+.mb-table tr.lvl-green th:first-child { box-shadow: inset -4px 0 0 var(--green); }
+.linkbtn { background: none; border: 0; font: inherit; font-weight: 700; color: inherit; cursor: pointer; padding: 0; text-align: start; }
+.linkbtn:hover { text-decoration: underline; }
+table.prio .mbreak { max-width: 520px; }

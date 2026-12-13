@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.6.3';
+const APP_VERSION = '0.6.4';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -28,6 +28,7 @@ const TABS = [
 
 /* ---------- מצב ---------- */
 const S = {
+  openCards: new Set(),
   offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
@@ -143,10 +144,25 @@ function deltaChip(r) {
   return `<span class="delta ${up ? 'up' : 'down'}" title="מאז ${L.dayLabel(r.prevDate)}">${up ? '▲' : '▼'} ${fmt(Math.abs(r.delta))}</span>`;
 }
 
+/** פירוט לפי חודש כניסה: במאגר / בטיפול / סה״כ, צבוע לפי גיל. */
+function monthBreakdown(r) {
+  if (!r.cur || !r.total) return `<div class="mbreak muted small">${r.cur ? 'אין ממתינים' : 'עוד לא הוזן עומס'}</div>`;
+  const rep = r.kind === 'reports';
+  const pool = r.cur.months || {}, tr = r.cur.treat || {};
+  const t = r.th || th();
+  const rows = r.months.map(m => `<tr class="lvl-${L.levelFor(m.age, t)}"><th>${L.monthLabel(m.ym)}</th>${rep ? `<td>${fmt(Number(pool[m.ym]) || 0)}</td><td>${fmt(Number(tr[m.ym]) || 0)}</td>` : ''}<td><b>${fmt(m.n)}</b></td><td class="lvl-text">${m.age} יום</td></tr>`).join('');
+  return `<div class="mbreak"><table class="mb-table">
+    <thead><tr><th>חודש כניסה</th>${rep ? '<th>במאגר</th><th>בטיפול</th>' : ''}<th>${rep ? 'סה״כ' : 'פתוחות'}</th><th>גיל</th></tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><th>סה״כ</th>${rep ? `<td>${fmt(r.pool)}</td><td>${fmt(r.treat)}</td>` : ''}<td><b>${fmt(r.total)}</b></td><td></td></tr></tfoot>
+  </table><div class="muted small">נכון ל-${L.dayLabel(r.cur.date)}</div></div>`;
+}
+const cardKey = r => r.kind === 'inquiries' ? 'inquiries' : r.office.id;
+
 function loadCard(r, rank) {
   const oldest = r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} · ${r.oldestAge} יום` : '—';
   return `
-  <article class="lcard lvl-${r.cur ? r.level : 'none'}">
+  <article class="lcard lvl-${r.cur ? r.level : 'none'} clickable ${S.openCards.has(cardKey(r)) ? 'open' : ''}" data-act="card-toggle" data-key="${esc(cardKey(r))}" role="button" aria-expanded="${S.openCards.has(cardKey(r))}">
     <div class="lc-head">
       <span class="rank">${rank}</span>
       <h3>${esc(r.name)}${r.kind === 'inquiries' ? ' <span class="tag">כל המשרדים</span>' : ''}</h3>
@@ -157,7 +173,8 @@ function loadCard(r, rank) {
       <div class="big"><b class="lvl-text">${r.cur ? oldest : '—'}</b><small>הישן ביותר</small></div>
     </div>
     ${ageBar(r)}
-    <div class="lc-foot">${esc(L.explainRow(r, th()))}${r.score ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : ''}</div>
+    <div class="lc-foot">${esc(L.explainRow(r, th()))}${r.score ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : ''}<span class="lc-more">${S.openCards.has(cardKey(r)) ? 'סגירה ▴' : 'פירוט לפי חודש ▾'}</span></div>
+    ${S.openCards.has(cardKey(r)) ? monthBreakdown(r) : ''}
   </article>`;
 }
 
@@ -561,10 +578,10 @@ function renderDesktop(app) {
       ${any ? `<table class="prio">
         <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th title="מעל הסף הכתום של המשרד">ישנים</th><th title="מעל הסף האדום של המשרד">ישנים מאוד</th><th>עדיפות</th></tr></thead>
         <tbody>${rows.map((r, i) => `<tr class="lvl-${r.cur ? r.level : 'none'}">
-          <td>${i + 1}</td><th>${esc(r.name)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
+          <td>${i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button></th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
           <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
-          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}</td></tr>`).join('')}</tbody></table>
+          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}${S.openCards.has(cardKey(r)) ? monthBreakdown(r) : ''}</td></tr>`).join('')}</tbody></table>
         <p class="muted small">ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
@@ -843,6 +860,7 @@ async function onAct(act, el) {
     case 'entry-open': S.draft = newDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
     case 'entry-close': S.draft = null; S.entryOpen = false; render(); break;
     case 'entry-reset': S.draft = null; render(); break;
+    case 'card-toggle': { const k = el.dataset.key; S.openCards.has(k) ? S.openCards.delete(k) : S.openCards.add(k); render(); break; }
     case 'entry-save': await saveDraft(); break;
     case 'entry-more-months': S.draft.extra++; $('#entry-table').innerHTML = entryTable(); break;
     case 'backup': await doBackup(); break;
