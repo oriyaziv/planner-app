@@ -379,3 +379,78 @@ export function officeTimeline(backlog, kind, officeId, th, since) {
   const series = hist.slice(start);
   return { first: series[0], last: series[series.length - 1], series: series.slice().reverse() };
 }
+
+/* ---------- דחיפות לפי הנתונים ---------- */
+
+/**
+ * ספים מהנתונים: התפלגות הגיל של כל הדוחות בכל המשרדים (העדכון האחרון של כל משרד).
+ * אדום = 20% הוותיקים ביותר במחלקה; כתום = הוותיקים מהחציון. הגיל לפי תחילת חודש הכניסה.
+ * מחזיר גם את ההמתנה הממוצעת במחלקה. בלי מספיק נתונים: null.
+ */
+export function autoThresholds(backlog, offices, { redShare = 0.2, orangeShare = 0.5, floor = 7 } = {}) {
+  const g = groupSnapshots(backlog);
+  const items = []; // [age, n]
+  let n = 0, ageSum = 0;
+  for (const o of offices.filter(o => o.active && !o.deleted)) {
+    const snap = (g.get(backlogKey('reports', o.id)) || [])[0];
+    if (!snap) continue;
+    for (const [ym, c] of Object.entries(snapMonths(snap))) {
+      items.push([monthAgeDays(ym, snap.date), c]);
+      n += c; ageSum += c * monthMidAge(ym, snap.date);
+    }
+  }
+  if (!n) return null;
+  items.sort((a, b) => b[0] - a[0]); // מהוותיק לחדש
+  // הנתונים לפי חודש כניסה, אז הגבול נקבע בין חודשים: הגבול שבו החלק הוותיק הכי קרוב לחלק המבוקש.
+  // הסף = הגיל של החודש הראשון שמתחת לגבול (levelFor בודק "גדול מ").
+  const merged = [];
+  for (const [age, c] of items) { const last = merged[merged.length - 1]; if (last && last[0] === age) last[1] += c; else merged.push([age, c]); }
+  const cut = share => {
+    let acc = 0, best = null;
+    for (let i = 0; i < merged.length; i++) {
+      acc += merged[i][1];
+      const d = Math.abs(acc / n - share);
+      if (!best || d < best.d) best = { d, th: i + 1 < merged.length ? merged[i + 1][0] : 0 };
+    }
+    return best.th;
+  };
+  const red = Math.max(floor, cut(redShare));
+  const orange = Math.min(red - 1, Math.max(floor - 1, cut(orangeShare)));
+  return { orange: Math.max(1, orange), red, deptAvg: Math.round(ageSum / n), total: n };
+}
+
+/**
+ * דחיפות משרד לפי שלושה דברים: דוחות ותיקים (מול כל המחלקה), המתנה ממוצעת מול שאר המשרדים, ומגמה.
+ * row: שורה מ-loadRows (עם th = הספים מהנתונים). prevSnaps: הצילומים של המשרד מהחדש לישן.
+ */
+export function officeUrgency(row, deptAvg, prevSnaps = []) {
+  if (!row.cur || !row.total) return { level: 'none', score: 0, reasons: [], avg: 0, rel: null, trend: null };
+  const s = summarize(row.cur, row.th);
+  const avg = s.avgAge;
+  const rel = deptAvg ? avg / deptAvg : 1;
+  // מגמה: שינוי בהמתנה הממוצעת לשבוע, מול העדכון שהיה לפני 5 ימים לפחות (עד 45 יום אחורה)
+  let trend = null, since = null;
+  for (const p of prevSnaps.slice(1)) {
+    const days = (parseDay(row.cur.date) - parseDay(p.date)) / DAY;
+    if (days < 5) continue;
+    if (days > 45) break;
+    trend = (avg - summarize(p, row.th).avgAge) / days * 7; since = p.date;
+    break;
+  }
+  const red = s.overRed, orange = s.overOrange - s.overRed;
+  const base = red * 2 + orange;
+  const tf = trend == null ? 1 : 1 + Math.max(-0.5, Math.min(1, trend / 7));
+  const score = Math.round(base * rel * tf);
+  const up = trend != null && trend >= 1, down = trend != null && trend <= -1;
+  let level;
+  if ((red > 0 && (rel >= 1 || up)) || rel >= 1.3 || (up && rel >= 1 && orange > 0)) level = 'red';
+  else if (!s.overOrange && rel < 1 && !up) level = 'green';
+  else level = 'orange';
+  const reasons = [];
+  if (red) reasons.push(`${red} מה-20% הוותיקים במחלקה`);
+  if (orange) reasons.push(`${orange} ותיקים מהחציון`);
+  reasons.push(`המתנה ממוצעת ${avg} יום (${rel >= 1.05 ? `פי ${(Math.round(rel * 10) / 10)} מהממוצע` : rel <= 0.95 ? 'מתחת לממוצע' : 'כמו הממוצע'} במחלקה, ${deptAvg})`);
+  if (up) reasons.push(`ההמתנה עולה: +${Math.round(trend)} יום לשבוע`);
+  else if (down) reasons.push(`ההמתנה יורדת: ${Math.round(trend)} יום לשבוע`);
+  return { level, score, reasons, avg, rel, trend, trendSince: since };
+}

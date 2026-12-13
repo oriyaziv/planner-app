@@ -6,10 +6,11 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.8.1';
+const APP_VERSION = '0.9.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
+  urgency_mode: 'auto', // auto = לפי הנתונים; manual = ספים קבועים בימים
   work_days: [0, 1, 2, 3, 4], // א׳–ה׳
   computers: null, // מגיע מקובץ הפתיחה או מנתוני האתר
   backup_reminder_days: 1,
@@ -48,7 +49,20 @@ const $ = (sel, root = document) => root.querySelector(sel);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const fmt = n => (n ?? 0).toLocaleString('he-IL');
 // סף ברירת המחדל + ספים לכל משרד ולפניות (L.thFor בוחר את המתאים)
-const th = () => ({ ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} });
+const manualTh = () => ({ ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} });
+const isAuto = () => S.settings.urgency_mode !== 'manual';
+let autoCache = null;
+/** הספים בפועל. במצב אוטומטי: משרדים לפי כל הנתונים במחלקה; פניות תמיד עם הסף שלהן. */
+function th() {
+  const m = manualTh();
+  if (!isAuto()) return m;
+  const key = S.backlog.length + '|' + S.backlog.reduce((x, r) => (r.updated_at > x ? r.updated_at : x), '') + '|' + S.offices.map(o => o.id + o.active + o.deleted).join();
+  if (autoCache?.key !== key) autoCache = { key, a: L.autoThresholds(S.backlog, S.offices) };
+  const a = autoCache.a;
+  if (!a) return m;
+  const inq = L.thFor(m, 'inquiries');
+  return { orange: a.orange, red: a.red, by: { inquiries: { orange: inq.orange, red: inq.red } }, auto: true, deptAvg: a.deptAvg };
+}
 const activeOffices = () => S.offices.filter(o => o.active && !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100) || a.name.localeCompare(b.name, 'he'));
 
 async function loadAll() {
@@ -186,27 +200,46 @@ function historyBlock(r) {
 }
 const cardKey = r => r.kind === 'inquiries' ? 'inquiries' : r.office.id;
 
+/** שורות העומס: הפניות לחוד, והמשרדים מדורגים לפי דחיפות (במצב „לפי הנתונים": ותיקים + המתנה מול שאר המשרדים + מגמה). */
+function rankedRows() {
+  const t = th();
+  const rows = L.loadRows(activeOffices(), S.backlog, t);
+  const inq = rows.find(r => r.kind === 'inquiries') || null;
+  const offs = rows.filter(r => r.kind !== 'inquiries');
+  if (t.auto) {
+    const g = L.groupSnapshots(S.backlog);
+    for (const r of offs) r.urg = L.officeUrgency(r, t.deptAvg, g.get(L.backlogKey('reports', r.office.id)) || []);
+    const ord = { red: 0, orange: 1, green: 2, none: 3 };
+    offs.sort((a, b) => ord[a.urg.level] - ord[b.urg.level] || b.urg.score - a.urg.score || b.urg.avg - a.urg.avg);
+  }
+  return { offs, inq, any: rows.some(r => r.cur) };
+}
+const URG = { red: 'דחוף', orange: 'בינוני', green: 'לא דחוף' };
+const urgBadge = r => r.urg && r.urg.level !== 'none' ? `<span class="urg urg-${r.urg.level}">${URG[r.urg.level]}</span>` : '';
+const rowLevel = r => !r.cur ? 'none' : r.urg ? r.urg.level : r.level;
+
 function loadCard(r, rank) {
   const oldest = r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} · ${r.oldestAge} יום` : '—';
   return `
-  <article class="lcard lvl-${r.cur ? r.level : 'none'} clickable ${S.openCards.has(cardKey(r)) ? 'open' : ''}" data-act="card-toggle" data-key="${esc(cardKey(r))}" role="button" aria-expanded="${S.openCards.has(cardKey(r))}">
+  <article class="lcard lvl-${rowLevel(r)} ${r.kind === 'inquiries' ? 'inq-card' : ''} clickable ${S.openCards.has(cardKey(r)) ? 'open' : ''}" data-act="card-toggle" data-key="${esc(cardKey(r))}" role="button" aria-expanded="${S.openCards.has(cardKey(r))}">
     <div class="lc-head">
-      <span class="rank">${rank}</span>
+      ${rank ? `<span class="rank">${rank}</span>` : ''}
       <h3>${esc(r.name)}${r.kind === 'inquiries' ? ' <span class="tag">כל המשרדים</span>' : ''}</h3>
-      ${deltaChip(r)}
+      ${urgBadge(r)}${deltaChip(r)}
     </div>
     <div class="lc-body">
       <div class="big"><b>${r.cur ? fmt(r.total) : '—'}</b><small>${r.kind === 'reports' && r.treat ? `${fmt(r.pool)} במאגר · ${fmt(r.treat)} בטיפול` : 'ממתינים'}</small></div>
       <div class="big"><b class="lvl-text">${r.cur ? oldest : '—'}</b><small>הישן ביותר</small></div>
     </div>
     ${ageBar(r)}
-    <div class="lc-foot">${esc(L.explainRow(r, th()))}${r.score ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : ''}<span class="lc-more">${S.openCards.has(cardKey(r)) ? 'סגירה ▴' : 'פירוט לפי חודש ▾'}</span></div>
+    <div class="lc-foot">${r.urg && r.urg.reasons.length ? esc(r.urg.reasons.join(' · ')) : esc(L.explainRow(r, th())) + (r.score && r.kind !== 'inquiries' ? ` · <span class="score" title="כמות מעל הסף × גיל בחודשים">עדיפות ${fmt(r.score)}</span>` : '')}<span class="lc-more">${S.openCards.has(cardKey(r)) ? 'סגירה ▴' : 'פירוט לפי חודש ▾'}</span></div>
     ${S.openCards.has(cardKey(r)) ? monthBreakdown(r) + historyBlock(r) : ''}
   </article>`;
 }
 
 function legend() {
   const t = th();
+  if (t.auto) return `<div class="legend" title="לפי כל הדוחות בכל המשרדים, בעדכון האחרון"><span><i class="dot red"></i>20% הוותיקים (מעל ${t.red} יום)</span><span><i class="dot orange"></i>מעל ${t.orange} יום</span><span class="muted">ממוצע ${t.deptAvg} יום</span></div>`;
   return `<div class="legend"><span><i class="dot green"></i>עד ${t.orange} יום</span><span><i class="dot orange"></i>${t.orange + 1}–${t.red}</span><span><i class="dot red"></i>מעל ${t.red}</span></div>`;
 }
 
@@ -405,13 +438,13 @@ const isEmpty = () => !S.offices.some(o => !o.deleted) && !S.backlog.length;
 
 function phoneLoad() {
   if (isEmpty()) return welcome();
-  const rows = L.loadRows(activeOffices(), S.backlog, th());
-  const any = rows.some(r => r.cur);
+  const { offs, inq, any } = rankedRows();
   return `
     ${backupBanner()}${siteBanner()}
     <button class="btn primary huge" data-act="entry-open">✏️ עדכון עומס</button>
-    ${any ? `<div class="section-head"><h2>במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות במאגר וכמה בטיפול מכל חודש כניסה.</p></div>`}
-    <div class="cards">${any ? rows.map((r, i) => loadCard(r, i + 1)).join('') : ''}</div>`;
+    ${any && inq ? `<div class="section-head"><h2>פניות</h2><span class="muted small">קטגוריה נפרדת, עם סף משלה</span></div><div class="cards">${loadCard(inq, 0)}</div>` : ''}
+    ${any ? `<div class="section-head"><h2>משרדים: במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות במאגר וכמה בטיפול מכל חודש כניסה.</p></div>`}
+    <div class="cards">${any ? offs.map((r, i) => loadCard(r, i + 1)).join('') : ''}</div>`;
 }
 
 function phoneEntry() {
@@ -424,7 +457,7 @@ function comingSoon(title, stage, what) {
 }
 
 
-const PUI = makePlanUI({ S, esc, fmt, db, render: () => render(), toast: (m, k) => toast(m, k), shareOrDownload: (...a) => shareOrDownload(...a) });
+const PUI = makePlanUI({ S, esc, fmt, db, th: () => th(), render: () => render(), toast: (m, k) => toast(m, k), shareOrDownload: (...a) => shareOrDownload(...a) });
 
 function exportPanel() {
   const has = S.backlog.some(r => !r.deleted);
@@ -553,7 +586,7 @@ function teamView({ wide = false } = {}) {
 }
 
 function settingsView() {
-  const t = th();
+  const t = manualTh();
   const offs = S.offices.filter(o => !o.deleted).sort((a, b) => (a.sort ?? 100) - (b.sort ?? 100));
   return `
   <section class="panel">
@@ -565,8 +598,11 @@ function settingsView() {
       <label>תזכורת גיבוי אחרי (ימים)<input type="number" min="1" id="set-backup-days" value="${S.settings.backup_reminder_days}"></label>
     </div>
     <label class="check"><input type="checkbox" id="set-daily-dl" ${S.settings.daily_download ? 'checked' : ''}> קובץ גיבוי יומי לתיקיית ההורדות (בפתיחה הראשונה בכל יום)</label>
-    <h3>מה נחשב ישן: סף לכל משרד ולפניות</h3>
-    <p class="muted small">ריק = ברירת המחדל שלמעלה (${t.orange} / ${t.red}). משנים מתי שרוצים, והכול מחושב מחדש, גם בעדכוני עומס קודמים.</p>
+    <h3>מה דחוף</h3>
+    <label class="check"><input type="radio" name="set-urg" value="auto" ${isAuto() ? 'checked' : ''}> <span><b>לפי הנתונים (מומלץ)</b>: ותיק מאוד = 20% הדוחות הוותיקים ביותר בכל המחלקה, ותיק = ותיק מהחציון. המשרדים מדורגים גם לפי ההמתנה הממוצעת מול שאר המשרדים ולפי המגמה.</span></label>
+    <label class="check"><input type="radio" name="set-urg" value="manual" ${!isAuto() ? 'checked' : ''}> <span><b>ספים קבועים בימים</b> (לפי הטבלה למטה)</span></label>
+    <h3>ספים בימים: לכל משרד ולפניות</h3>
+    <p class="muted small">${isAuto() ? 'במצב „לפי הנתונים" רק הסף של הפניות בשימוש. ' : ''}ריק = ברירת המחדל שלמעלה (${t.orange} / ${t.red}). משנים מתי שרוצים, והכול מחושב מחדש, גם בעדכוני עומס קודמים.</p>
     <table class="th-table"><thead><tr><th></th><th>ישן מעל (ימים)</th><th>ישן מאוד מעל (ימים)</th></tr></thead><tbody>
       ${[...activeOffices().map(o => [o.id, o.name]), ['inquiries', 'פניות']].map(([id, name]) => { const o = (S.settings.thresholds_by || {})[id] || {}; return `<tr><th>${esc(name)}</th>
         <td><input type="number" min="1" inputmode="numeric" data-th="${esc(id)}" data-th-f="orange" value="${o.orange ?? ''}" placeholder="${t.orange}"></td>
@@ -743,8 +779,14 @@ function renderPhone(app) {
 
 function renderDesktop(app) {
   document.body.className = 'desktop';
-  const rows = L.loadRows(activeOffices(), S.backlog, th());
-  const any = rows.some(r => r.cur);
+  const { offs, inq, any } = rankedRows();
+  const auto = th().auto;
+  const prow = (r, i) => `<tr class="lvl-${rowLevel(r)} ${r.kind === 'inquiries' ? 'inq-row' : ''}">
+          <td>${r.kind === 'inquiries' ? '' : i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button></th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
+          <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
+          <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td>
+          <td title="${r.urg ? esc(r.urg.reasons.join(' · ')) : ''}">${r.urg ? `${urgBadge(r)}${r.urg.trend != null && Math.abs(r.urg.trend) >= 1 ? `<div class="small ${r.urg.trend > 0 ? 'bad' : 'good'}">${r.urg.trend > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.urg.trend))} יום/שבוע</div>` : ''}` : `<b>${r.score ? fmt(r.score) : ''}</b>`}</td></tr>
+          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}${S.openCards.has(cardKey(r)) ? monthBreakdown(r) + historyBlock(r) : ''}</td></tr>`;
   app.innerHTML = `
   <header class="dtop">
     <h1>תכנון מחלקה</h1>
@@ -767,13 +809,10 @@ function renderDesktop(app) {
     <section class="panel priority">
       <div class="section-head"><h2>במה לטפל קודם</h2></div>
       ${any ? `<table class="prio">
-        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th title="מעל הסף הכתום של המשרד">ישנים</th><th title="מעל הסף האדום של המשרד">ישנים מאוד</th><th>עדיפות</th></tr></thead>
-        <tbody>${rows.map((r, i) => `<tr class="lvl-${r.cur ? r.level : 'none'}">
-          <td>${i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button></th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
-          <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
-          <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td><td><b>${r.score ? fmt(r.score) : ''}</b></td></tr>
-          <tr class="barrow"><td></td><td colspan="8">${ageBar(r)}${S.openCards.has(cardKey(r)) ? monthBreakdown(r) + historyBlock(r) : ''}</td></tr>`).join('')}</tbody></table>
-        <p class="muted small">ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.</p>`
+        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th title="מעל הסף הכתום של המשרד">ישנים</th><th title="מעל הסף האדום של המשרד">ישנים מאוד</th><th>${auto ? 'דחיפות' : 'עדיפות'}</th></tr></thead>
+        ${inq ? `<tbody class="inq-body"><tr class="grp"><td></td><th colspan="8">פניות</th></tr>${prow(inq, 0)}</tbody>` : ''}
+        <tbody><tr class="grp"><td></td><th colspan="8">משרדים</th></tr>${offs.map(prow).join('')}</tbody></table>
+        <p class="muted small">${auto ? `הדחיפות נקבעת לפי הנתונים: ותיקים מאוד = 20% הדוחות הוותיקים בכל המחלקה (מעל ${th().red} יום), ותיקים = מעל ${th().orange} יום; ההמתנה הממוצעת במשרד מול הממוצע במחלקה (${th().deptAvg} יום); והמגמה מהעדכונים האחרונים. מעבר עם העכבר על הדחיפות מראה למה. לפניות סף משלהן.` : `ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.`}</p>`
         : '<div class="empty-state"><p>עוד לא הוזן עומס. ממלאים את הטבלה משמאל ושומרים.</p></div>'}
     </section>
     <section class="panel span3 progress-panel">${progressView()}</section>
@@ -1090,7 +1129,7 @@ async function onAct(act, el) {
         x.orange ??= orange; x.red ??= red;
         if (!(x.orange > 0 && x.red > x.orange)) { const nm = id === 'inquiries' ? 'פניות' : S.offices.find(o => o.id === id)?.name; return toast(`${nm}: הסף „ישן מאוד" צריך להיות גדול מ„ישן"`, 'err'); }
       }
-      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, thresholds_by: by, computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
+      S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, thresholds_by: by, urgency_mode: root.querySelector('input[name="set-urg"]:checked')?.value || 'auto', computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
         daily_download: $('#set-daily-dl', root).checked, inquiry_mode: $('#set-inq-mode', root).value,
         inquiry_target_days: n('#set-inq-days') || 14, inquiry_people: Math.max(0, n('#set-inq-people') || 0) });
       S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);

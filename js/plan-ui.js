@@ -6,6 +6,7 @@ const BOARD_DAYS = 10;
 
 export function makePlanUI(ctx) {
   const { S, esc, fmt, db } = ctx;
+  const ageTh = () => (ctx.th ? ctx.th() : { ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} });
 
   const nameOf = k => k === 'inquiries' ? 'פניות' : k === 'other' ? 'אחר' : (S.offices.find(o => o.id === k)?.name ?? '?');
   const activePlan = () => S.plans.find(p => p.id === S.planId && !p.deleted) || null;
@@ -16,9 +17,9 @@ export function makePlanUI(ctx) {
     const key = [S.site?.imported_at, S.backlog.length, S.backlog.reduce((m, r) => r.updated_at > m ? r.updated_at : m, ''),
       JSON.stringify(S.prefs.map(p => [p.id, p.track])), JSON.stringify(S.intake.map(x => [x.id, x.per_week])),
       S.settings.inquiry_mode, S.settings.inquiry_target_days, S.settings.inquiry_people,
-      S.offices.map(o => o.id + o.active + o.site_id).join(), JSON.stringify(S.settings.age_thresholds), JSON.stringify(S.settings.thresholds_by || {})].join('|');
+      S.offices.map(o => o.id + o.active + o.site_id).join(), JSON.stringify(ageTh())].join('|');
     if (cache?.key !== key) {
-      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, prefs: S.prefs, settings: { ...S.settings, age_thresholds: { ...S.settings.age_thresholds, by: S.settings.thresholds_by || {} } }, intake: S.intake });
+      const m = F.buildModel({ offices: S.offices, backlog: S.backlog, siteData: S.site.data, ix: S.siteIx, prefs: S.prefs, settings: { ...S.settings, age_thresholds: ageTh() }, intake: S.intake });
       cache = { key, m, base: F.simulate(m, null), sims: new Map() };
     }
     return cache;

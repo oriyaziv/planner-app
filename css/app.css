@@ -358,3 +358,12 @@ table.entry input.num.bad { background: color-mix(in srgb, var(--red) 15%, trans
 table.entry input.num.bad + .cdiff { color: var(--red); }
 table.entry th.m small { font-weight: 400; opacity: .7; }
 .cum-toggle { margin: .3rem 0; }
+/* דחיפות לפי הנתונים */
+.urg { display: inline-block; font-size: .75rem; font-weight: 700; border-radius: 999px; padding: .1rem .55rem; white-space: nowrap; }
+.urg-red { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+.urg-orange { background: color-mix(in srgb, var(--orange) 18%, transparent); color: var(--orange); }
+.urg-green { background: color-mix(in srgb, var(--green) 15%, transparent); color: var(--green); }
+.lcard.lvl-none { border-inline-start-color: var(--border); }
+.lcard.inq-card { border-inline-start-color: var(--primary); }
+table.prio tr.grp th { text-align: start; font-size: .8rem; color: var(--muted); padding-top: .6rem; }
+table.prio td .bad { color: var(--red); } table.prio td .good { color: var(--green); }
