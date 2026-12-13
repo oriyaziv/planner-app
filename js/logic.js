@@ -25,6 +25,15 @@ export function dayLabel(s) {
   return `${d.getDate()}.${d.getMonth() + 1}.${String(d.getFullYear()).slice(2)}`;
 }
 
+/** גיל ממוצע משוער של דוחות מחודש כניסה ym: לפי אמצע החלק של החודש שכבר עבר עד refDay. */
+export function monthMidAge(ym, refDay) {
+  const start = monthAgeDays(ym, refDay);
+  const [y, m] = ym.split('-').map(Number);
+  const len = new Date(y, m, 0).getDate();
+  const end = Math.max(0, start - len);
+  return Math.round((start + end) / 2);
+}
+
 /** גיל בימים של דוח שנכנס בחודש ym, לפי תחילת החודש (הערכה שמרנית: הגיל המקסימלי). */
 export function monthAgeDays(ym, refDay) {
   const [y, m] = ym.split('-').map(Number);
@@ -77,7 +86,7 @@ const sumOf = o => Object.values(o || {}).reduce((a, b) => a + (Number(b) || 0),
 export function snapTotal(snap) { return sumOf(snap?.months) + sumOf(snap?.treat); }
 
 export function summarize(snap, th) {
-  const empty = { total: 0, pool: 0, treat: 0, oldestMonth: null, oldestAge: 0, overOrange: 0, overRed: 0, level: 'green', score: 0, months: [] };
+  const empty = { total: 0, pool: 0, treat: 0, oldestMonth: null, oldestAge: 0, avgAge: 0, overOrange: 0, overRed: 0, level: 'green', score: 0, months: [] };
   if (!snap) return empty;
   const ref = snap.date;
   const months = Object.entries(snapMonths(snap))
@@ -85,15 +94,16 @@ export function summarize(snap, th) {
     .map(([ym, n]) => ({ ym, n: Number(n), age: monthAgeDays(ym, ref) }))
     .sort((a, b) => a.ym.localeCompare(b.ym));
   if (!months.length) return empty;
-  let total = 0, overOrange = 0, overRed = 0, score = 0;
+  let total = 0, overOrange = 0, overRed = 0, score = 0, ageSum = 0;
   for (const m of months) {
     total += m.n;
+    ageSum += m.n * monthMidAge(m.ym, ref);
     if (m.age > th.orange) { overOrange += m.n; score += m.n * (m.age / 30); }
     if (m.age > th.red) overRed += m.n;
   }
   const oldest = months[0];
   return {
-    total, pool: sumOf(snap.months), treat: sumOf(snap.treat), oldestMonth: oldest.ym, oldestAge: oldest.age, overOrange, overRed,
+    total, pool: sumOf(snap.months), treat: sumOf(snap.treat), oldestMonth: oldest.ym, oldestAge: oldest.age, avgAge: Math.round(ageSum / total), overOrange, overRed,
     level: levelFor(oldest.age, th), score: Math.round(score), months,
   };
 }
@@ -308,3 +318,64 @@ export function outputIndex(siteData, offices) {
   };
 }
 function addDaysStr(s, n) { const d = parseDay(s); d.setDate(d.getDate() + n); return todayStr(d); }
+
+/**
+ * מה עשה כל עובד בתקופה (since < day <= until), מנתוני התפוקה.
+ * מחזיר שורה לכל עובד: דוחות, פניות, ימים, ממוצעים ליום, פירוט לפי משרד ולפי שבוע.
+ */
+export function employeeWork(siteData, offices, since, until) {
+  if (!siteData) return [];
+  const bySite = new Map(offices.filter(o => o.site_id != null).map(o => [Number(o.site_id), o]));
+  const cityName = new Map((siteData.cities || []).map(c => [Number(c.id), c.name]));
+  const typeName = new Map((siteData.task_types || []).map(t => [t.id, t.name]));
+  const names = new Map((siteData.employees || []).map(e => [e.id, e.name]));
+  const W = new Map();
+  for (const [day, e, kind, city, qty, type] of siteData.tasks || []) {
+    if ((since && day <= since) || (until && day > until)) continue;
+    if (!W.has(e)) W.set(e, { emp: e, name: names.get(e) || ('עובד ' + e), reports: 0, inquiries: 0, days: new Set(), repDays: new Set(), inqDays: new Set(), byOffice: new Map(), other: new Map(), weeks: new Map() });
+    const w = W.get(e);
+    w.days.add(day);
+    const wk = weekStart(day);
+    if (!w.weeks.has(wk)) w.weeks.set(wk, { week: wk, reports: 0, inquiries: 0, days: new Set() });
+    const ww = w.weeks.get(wk); ww.days.add(day);
+    const q = Number(qty) || 0;
+    if (kind === 'reports') {
+      w.reports += q; w.repDays.add(day); ww.reports += q;
+      const o = bySite.get(Number(city));
+      const k = o ? o.id : 'site-' + city;
+      const cur = w.byOffice.get(k) || { name: o?.name || cityName.get(Number(city)) || 'משרד לא ידוע', qty: 0, days: new Set() };
+      cur.qty += q; cur.days.add(day); w.byOffice.set(k, cur);
+    } else if (kind === 'inquiries') {
+      w.inquiries += q; w.inqDays.add(day); ww.inquiries += q;
+    } else {
+      const n = typeName.get(type) || 'פעילות אחרת';
+      w.other.set(n, (w.other.get(n) || 0) + 1);
+    }
+  }
+  const r1 = x => Math.round(x * 10) / 10;
+  return [...W.values()].map(w => ({
+    emp: w.emp, name: w.name, reports: w.reports, inquiries: w.inquiries, days: w.days.size,
+    repDays: w.repDays.size, inqDays: w.inqDays.size,
+    repPerDay: w.repDays.size ? r1(w.reports / w.repDays.size) : null,
+    inqPerDay: w.inqDays.size ? r1(w.inquiries / w.inqDays.size) : null,
+    byOffice: [...w.byOffice.values()].map(o => ({ name: o.name, qty: o.qty, days: o.days.size, perDay: r1(o.qty / o.days.size) })).sort((a, b) => b.qty - a.qty),
+    other: [...w.other].map(([name, days]) => ({ name, days })),
+    weeks: [...w.weeks.values()].map(x => ({ week: x.week, reports: x.reports, inquiries: x.inquiries, days: x.days.size })).sort((a, b) => b.week.localeCompare(a.week)),
+  })).sort((a, b) => (b.reports + b.inquiries) - (a.reports + a.inquiries));
+}
+
+/** יום ראשון של השבוע שבו נמצא day. */
+export function weekStart(day) { const d = parseDay(day); d.setDate(d.getDate() - d.getDay()); return todayStr(d); }
+
+/**
+ * המשרד לאורך זמן: צילום הבסיס (האחרון עד since, או הראשון אחריו) ועד העכשווי,
+ * כל צילום עם ממתינים, המתנה ממוצעת, הישן ביותר וישנים.
+ */
+export function officeTimeline(backlog, kind, officeId, th, since) {
+  const hist = officeHistory(backlog, kind, officeId, th).slice().reverse(); // מהישן לחדש
+  if (!hist.length) return null;
+  let start = 0;
+  if (since) { const i = hist.findLastIndex(h => h.date <= since); start = i >= 0 ? i : 0; }
+  const series = hist.slice(start);
+  return { first: series[0], last: series[series.length - 1], series: series.slice().reverse() };
+}

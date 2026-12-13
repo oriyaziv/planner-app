@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.7.1';
+const APP_VERSION = '0.8.0';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -20,7 +20,7 @@ const DEFAULT_SETTINGS = {
 };
 const TABS = [
   { id: 'load', label: 'עומס', icon: '📊' },
-  { id: 'done', label: 'בוצע', icon: '✅' },
+  { id: 'done', label: 'היסטוריה', icon: '🕓' },
   { id: 'plan', label: 'תכנון', icon: '🗓' },
   { id: 'forecast', label: 'תחזית', icon: '📉' },
   { id: 'team', label: 'צוות', icon: '👥' },
@@ -562,59 +562,93 @@ const fmt1 = n => n === null || n === undefined ? '—' : (Math.round(n * 10) / 
 
 function progressView() {
   const wdays = S.settings.work_days || [0, 1, 2, 3, 4];
-  const wpw = wdays.length || 5;
+  const today = L.todayStr();
   const since = S.progDays ? (() => { const d = new Date(); d.setDate(d.getDate() - S.progDays); return L.todayStr(d); })() : null;
-  const OX = L.outputIndex(S.site?.data, S.offices);
-  const P = L.progressSummary(L.progressIntervals(S.backlog, OX ? OX.outputOf : null), since, wdays);
-  const nameOf = k => k.startsWith('inquiries') ? 'פניות' : (S.offices.find(o => o.id === k.split('|')[1])?.name || 'משרד שנמחק');
-  const week = S.progUnit === 'week';
-  const chips = `<div class="chips">${PERIODS.map(([d, l]) => `<button class="chip ${S.progDays === d ? 'on' : ''}" data-act="prog-period" data-days="${d}">${l}</button>`).join('')}
-    <span class="chip-sep"></span>
-    <button class="chip ${week ? '' : 'on'}" data-act="prog-unit" data-unit="total">סה״כ בתקופה</button><button class="chip ${week ? 'on' : ''}" data-act="prog-unit" data-unit="week">לשבוע</button></div>`;
-  const head = `<div class="section-head"><h2>כניסה מול טיפול</h2></div>${chips}`;
-  if (!P.dates.length) return `${head}<div class="empty-state"><p>${S.backlog.length ? 'אין עדכונים בתקופה הזו.' : 'עוד לא הוזן עומס.'}</p><p class="muted">צריך לפחות שני עדכוני עומס. החישוב משווה את המלאי בין עדכון לעדכון, יחד עם התפוקה שנטענה.</p></div>`;
-  // ערך לתצוגה: סה״כ בתקופה, או לשבוע עבודה
-  const v = (n, wd) => week ? (wd ? fmt1(n / wd * wpw) : '—') : fmt(n);
-  const est = x => x ? '<span class="est" title="הערכה מהמלאי בלבד (אין תפוקה לתקופה): לפחות">≈</span>' : '';
-  const trend = (stock, wd) => {
-    if (!stock) return '<span class="muted">יציב</span>';
-    const up = stock > 0;
-    return `<span class="delta ${up ? 'up' : 'down'}">${up ? '▲ גדל' : '▼ קטן'} ${v(Math.abs(stock), wd)}</span>`;
-  };
-  const rows = [...P.byKey.values()];
-  const offices = rows.filter(k => k.kind !== 'inquiries').sort((a, b) => b.stock - a.stock);
-  const inq = rows.find(k => k.kind === 'inquiries');
-  const orow = k => `<tr><th>${esc(nameOf(k.key))}</th><td>${est(k.est)}${v(k.added, k.wd)}</td><td><b>${est(k.est)}${v(k.done, k.wd)}</b></td><td>${trend(k.stock, k.wd)}</td></tr>`;
-  const R = P.reports, Q = P.inquiries;
-  const tile = (title, T) => `<div class="tile wide"><small>${title}</small>
-      <div class="tl-row"><span>נכנסו</span><b>${est(T.est)}${v(T.added, P.wd)}</b></div>
-      <div class="tl-row"><span>טופלו</span><b>${est(T.est)}${v(T.done, P.wd)}</b></div>
-      <div class="tl-row"><span>המלאי</span>${trend(T.stock, P.wd)}</div></div>`;
-  const dateRows = P.dates.map(d => {
-    const open = S.progOpen.has(d.to);
-    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${d.to}"><th>${shortDay(d.from)}–${shortDay(d.to)} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${d.wd}</td><td>${est(d.est)}${v(d.repAdded, d.wd)}</td><td><b>${est(d.est)}${v(d.rep, d.wd)}</b></td><td>${v(d.inqAdded, d.wd)}</td><td><b>${v(d.inq, d.wd)}</b></td></tr>
-    ${open ? `<tr class="hdet"><td colspan="6"><table class="mb-table"><thead><tr><th>משרד</th><th>נכנסו</th><th>טופלו</th><th>מלאי</th></tr></thead><tbody>${d.items.slice().sort((a, b) => b.done - a.done).map(x => { const wd = L.workdaysIn(x.from, x.to, wdays); return `<tr><th>${esc(nameOf(x.key))}</th><td>${est(x.src === 'stock')}${v(x.added, wd)}</td><td><b>${est(x.src === 'stock')}${v(x.done, wd)}</b></td><td>${trend(x.stock, wd)}</td></tr>`; }).join('')}</tbody></table></td></tr>` : ''}`;
+  const chips = `<div class="chips">${PERIODS.map(([d, l]) => `<button class="chip ${S.progDays === d ? 'on' : ''}" data-act="prog-period" data-days="${d}">${l}</button>`).join('')}</div>`;
+  const head = `<div class="section-head"><h2>היסטוריה</h2></div>${chips}`;
+  const t = th();
+  const data = S.site?.data || null;
+  const outUntil = data ? (data.today || data.generated_at || '').slice(0, 10) : null;
+
+  /* ---- העובדים ---- */
+  const emps = L.employeeWork(data, S.offices, since, today);
+  const totRep = emps.reduce((a, e) => a + e.reports, 0), totInq = emps.reduce((a, e) => a + e.inquiries, 0);
+  const dayCount = new Set(); // ימים שבהם הייתה תפוקה כלשהי
+  if (data) for (const [day] of data.tasks || []) if ((!since || day > since) && day <= today) dayCount.add(day);
+  const nd = dayCount.size;
+  const cell = (n, per) => n ? `<b>${fmt(n)}</b>${per != null ? `<div class="per">${fmt1(per)} ליום</div>` : ''}` : '<span class="muted">—</span>';
+  const empRows = emps.map(e => {
+    const k = 'e' + e.emp, open = S.progOpen.has(k);
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}</td><td>${cell(e.reports, e.repPerDay)}</td><td>${cell(e.inquiries, e.inqPerDay)}</td></tr>
+    ${open ? `<tr class="hdet"><td colspan="4">
+      ${e.byOffice.length ? `<table class="mb-table"><thead><tr><th>משרד</th><th>דוחות</th><th>ימים</th><th>ליום</th></tr></thead><tbody>${e.byOffice.map(o => `<tr><th>${esc(o.name)}</th><td><b>${fmt(o.qty)}</b></td><td>${o.days}</td><td>${fmt1(o.perDay)}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${e.other.length ? `<div class="small" style="margin:.4rem 0">פעילויות אחרות: ${e.other.map(o => `${esc(o.name)} (${o.days} ${o.days === 1 ? 'יום' : 'ימים'})`).join(' · ')}</div>` : ''}
+      <table class="mb-table"><thead><tr><th>שבוע</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead><tbody>${e.weeks.map(w => `<tr><th>${shortDay(w.week)}</th><td>${w.days}</td><td>${w.reports ? fmt(w.reports) : '—'}</td><td>${w.inquiries ? fmt(w.inquiries) : '—'}</td></tr>`).join('')}</tbody></table>
+    </td></tr>` : ''}`;
   }).join('');
-  const anyEst = R.est || Q.est;
+  const empSection = !data
+    ? `<div class="empty-state"><p>אין עדיין נתוני תפוקה.</p><p class="muted">טוענים קובץ »ייצוא לתכנון« מאתר הנוכחות, או את אקסל התפוקה (בלשונית „עוד").</p></div>`
+    : !emps.length ? `<p class="muted">אין תפוקה בתקופה הזו${outUntil ? ` (הנתונים שנטענו עד ${L.dayLabel(outUntil)})` : ''}.</p>`
+    : `<div class="team-table-wrap"><table class="mb-table emp-table">
+        <thead><tr><th>עובד</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
+        <tbody>${empRows}</tbody>
+        <tfoot><tr><th>סה״כ</th><td>${nd}</td><td><b>${fmt(totRep)}</b></td><td><b>${fmt(totInq)}</b></td></tr></tfoot>
+      </table></div>`;
+
+  /* ---- המשרדים לאורך זמן ---- */
+  const OX = L.outputIndex(data, S.offices);
+  const P = L.progressSummary(L.progressIntervals(S.backlog, OX ? OX.outputOf : null), since, wdays);
+  const targets = [...activeOffices().map(o => ({ kind: 'reports', id: o.id, name: o.name })), { kind: 'inquiries', id: null, name: 'פניות' }];
+  const ch = (now, then, unit = '') => {
+    const d = now - then;
+    if (!d) return '';
+    return `<div class="per ${d > 0 ? 'bad' : 'good'}">${d > 0 ? '▲' : '▼'} ${fmt(Math.abs(d))}${unit}</div>`;
+  };
+  const lines = targets.map(x => {
+    const tt = L.thFor(t, x.id ?? 'inquiries');
+    const tl = L.officeTimeline(S.backlog, x.kind, x.id, tt, since);
+    if (!tl) return null;
+    const pk = P.byKey.get(L.backlogKey(x.kind, x.id));
+    return { ...x, tt, tl, done: pk?.done ?? 0, est: pk ? pk.est : false };
+  }).filter(Boolean).sort((a, b) => b.tl.last.avgAge - a.tl.last.avgAge);
+  const offRows = lines.map(x => {
+    const { first: f, last: l } = x.tl, k = 'o' + (x.id ?? 'inq'), open = S.progOpen.has(k);
+    const lvl = L.levelFor(l.avgAge, x.tt);
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(x.name)} <span class="muted">${open ? '▴' : '▾'}</span></th>
+      <td class="lvl-${lvl}"><b class="lvl-text">${l.avgAge} יום</b>${ch(l.avgAge, f.avgAge, ' יום')}</td>
+      <td class="lvl-${l.level}"><span class="lvl-text">${l.oldestMonth ? l.oldestAge + ' יום' : '—'}</span>${ch(l.oldestAge, f.oldestAge, ' יום')}</td>
+      <td>${fmt(l.total)}${ch(l.total, f.total)}</td>
+      <td>${x.est ? '<span class="est" title="הערכה מהמלאי: לפחות">≈</span>' : ''}<b>${fmt(x.done)}</b></td></tr>
+    ${open ? `<tr class="hdet"><td colspan="5"><table class="mb-table"><thead><tr><th>עדכון</th><th>המתנה ממוצעת</th><th>הישן ביותר</th><th>ממתינים</th><th title="מעל ${x.tt.orange} יום">ישנים</th></tr></thead><tbody>${x.tl.series.map(h => `<tr class="lvl-${h.level}"><th>${L.dayLabel(h.date)}</th><td>${h.avgAge} יום</td><td class="lvl-text">${h.oldestMonth ? h.oldestAge + ' יום' : '—'}</td><td>${fmt(h.total)}</td><td>${fmt(h.overOrange)}</td></tr>`).join('')}</tbody></table></td></tr>` : ''}`;
+  }).join('');
+  const offSection = !lines.length ? '<p class="muted">עוד לא הוזן עומס.</p>'
+    : `<div class="team-table-wrap"><table class="mb-table off-table">
+        <thead><tr><th>משרד</th><th>המתנה ממוצעת</th><th>הישן ביותר</th><th>ממתינים</th><th>טופלו</th></tr></thead>
+        <tbody>${offRows}</tbody>
+      </table></div>`;
+
+  // סיכום עליון: טופלו + המתנה ממוצעת של כל הדוחות, עכשיו מול תחילת התקופה
+  const rep = lines.filter(x => x.kind === 'reports');
+  const wavg = key => { const n = rep.reduce((a, x) => a + x.tl[key].total, 0); return n ? Math.round(rep.reduce((a, x) => a + x.tl[key].avgAge * x.tl[key].total, 0) / n) : null; };
+  const avgNow = wavg('last'), avgThen = wavg('first');
+  const repDone = data && emps.length ? totRep : P.reports.done, inqDone = data && emps.length ? totInq : P.inquiries.done;
+  const tiles = `<div class="tiles">
+    <div class="tile"><b>${fmt(repDone)}</b><small>דוחות טופלו</small>${nd ? `<span>${fmt1(repDone / nd)} ליום עבודה</span>` : ''}</div>
+    <div class="tile"><b>${fmt(inqDone)}</b><small>פניות טופלו</small>${nd ? `<span>${fmt1(inqDone / nd)} ליום עבודה</span>` : ''}</div>
+    ${avgNow != null ? `<div class="tile"><b>${avgNow} יום</b><small>המתנה ממוצעת לדוח</small>${avgThen != null && avgThen !== avgNow ? `<span class="${avgNow > avgThen ? 'bad' : 'good'}">${avgNow > avgThen ? '▲' : '▼'} ${Math.abs(avgNow - avgThen)} יום מתחילת התקופה</span>` : '<span class="muted">ללא שינוי</span>'}</div>` : ''}
+  </div>`;
+
   return `${head}
-  <div class="muted small">מ-${L.dayLabel(P.from)} עד ${L.dayLabel(P.to)} · ${P.wd} ימי עבודה${week ? ` · מוצג לשבוע עבודה (${wpw} ימים)` : ''}</div>
-  <div class="tiles">${tile('דוחות', R)}${inq ? tile('פניות', Q) : ''}</div>
-  <h3 class="sub-h">לפי משרד</h3>
-  <div class="team-table-wrap"><table class="mb-table">
-    <thead><tr><th>משרד</th><th>נכנסו</th><th>טופלו</th><th>המלאי</th></tr></thead>
-    <tbody>${offices.map(orow).join('')}</tbody>
-    <tfoot><tr><th>סה״כ דוחות</th><td>${est(R.est)}${v(R.added, P.wd)}</td><td><b>${est(R.est)}${v(R.done, P.wd)}</b></td><td>${trend(R.stock, P.wd)}</td></tr>
-    ${inq ? orow(inq).replace('<tr>', '<tr class="sep">') : ''}</tfoot>
-  </table></div>
-  <h3 class="sub-h">לפי עדכון</h3>
-  <div class="team-table-wrap"><table class="mb-table h-table">
-    <thead><tr><th>תקופה</th><th>ימי עבודה</th><th>דוחות נכנסו</th><th>דוחות טופלו</th><th>פניות נכנסו</th><th>פניות טופלו</th></tr></thead>
-    <tbody>${dateRows}</tbody>
-  </table></div>
+  <div class="muted small">${since ? `מ-${L.dayLabel(since)}` : 'כל הנתונים'} עד היום${outUntil && outUntil < today ? ` · תפוקה נטענה עד ${L.dayLabel(outUntil)}` : ''}</div>
+  ${tiles}
+  <h3 class="sub-h">מה עשו העובדים</h3>
+  ${empSection}
+  <h3 class="sub-h">המשרדים לאורך זמן</h3>
+  ${offSection}
   <div class="muted small how">
-    <p><b>טופלו</b> = התפוקה שנטענה לאפליקציה (מקובץ האתר או מאקסל התפוקה), לפי משרד. <b>נכנסו</b> = טופלו + השינוי במלאי בין העדכונים. כך רואים כמה באמת נכנס, גם כשתיקים חדשים נכנסים ומטופלים באותו חודש.</p>
-    ${anyEst ? '<p><span class="est">≈</span> = אין תפוקה לתקופה הזו (או שהמשרד לא מקושר לאתר), אז זו הערכה מהמלאי בלבד: ירידות בחודשי כניסה = טופלו, עליות = נכנסו. ההערכה נמוכה מהאמת, כי תיקים שנכנסו וטופלו באותו חודש מקזזים זה את זה. כדי לקבל מספר מדויק טוענים קובץ »ייצוא לתכנון« עדכני או את אקסל התפוקה.</p>' : ''}
-    <p>ימי עבודה לפי ההגדרות (בלי חגים). התקופה כוללת עדכונים שהסתיימו בה.</p>
+    <p><b>עובדים</b>: מהתפוקה שנטענה (קובץ »ייצוא לתכנון« או אקסל התפוקה). „ליום" = ממוצע בימים שבהם העובד עשה את סוג העבודה הזה. לחיצה על עובד: פירוט לפי משרד ולפי שבוע.</p>
+    <p><b>המתנה ממוצעת</b>: כמה זמן בממוצע מחכה דוח שעוד לא טופל, לפי חודשי הכניסה בעדכון העומס האחרון. החץ = השינוי מתחילת התקופה (▲ אדום = מחכים יותר זמן). לחיצה על משרד: כל העדכונים בתקופה.</p>
+    <p><b>טופלו</b> במשרד: לפי התפוקה שנטענה. <span class="est">≈</span> = אין תפוקה לתקופה, הערכה מינימלית מירידת המלאי.</p>
   </div>`;
 }
 const shortDay = d => { const [, m, dd] = d.split('-').map(Number); return `${dd}.${m}`; };

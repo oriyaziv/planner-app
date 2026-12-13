@@ -348,3 +348,7 @@ body.phone .mbreak .mb-table th, body.phone .mbreak .mb-table td { padding: .3re
 body.phone .tiles { grid-template-columns: repeat(2, 1fr); }
 .est { color: var(--orange); font-weight: 700; margin-inline-end: .1rem; }
 .how p { margin: .3rem 0; }
+.per { font-size: .75rem; color: var(--muted); font-weight: 400; }
+.per.bad, span.bad { color: var(--red); }
+.per.good, span.good { color: var(--green); }
+.emp-table td, .off-table td { vertical-align: top; }
