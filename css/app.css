@@ -367,3 +367,7 @@ table.entry th.m small { font-weight: 400; opacity: .7; }
 .lcard.inq-card { border-inline-start-color: var(--primary); }
 table.prio tr.grp th { text-align: start; font-size: .8rem; color: var(--muted); padding-top: .6rem; }
 table.prio td .bad { color: var(--red); } table.prio td .good { color: var(--green); }
+/* אופן הזנה לכל משרד */
+table.entry .mode-chip { display: block; margin-top: .25rem; font: inherit; font-size: .7rem; border: 1px solid var(--border); background: var(--card2); color: var(--muted); border-radius: 999px; padding: .05rem .5rem; cursor: pointer; white-space: nowrap; }
+table.entry .mode-chip.on { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); font-weight: 700; }
+table.entry th.m small.from { display: block; font-size: .65rem; font-weight: 400; opacity: .75; }

@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.0';
+const APP_VERSION = '0.9.1';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -35,7 +35,8 @@ const S = {
   offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
-  cumEntry: localStorage.getItem('planner.entry_cum') !== '0',
+  cumEntry: localStorage.getItem('planner.entry_cum') !== '0', // ברירת מחדל למשרד שלא נבחר לו אופן הזנה
+  cumBy: (() => { try { return JSON.parse(localStorage.getItem('planner.entry_cum_by') || '{}'); } catch { return {}; } })(),
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
   themePref: localStorage.getItem('planner.theme') || 'auto',
   persisted: false,
@@ -277,13 +278,12 @@ function entryTable() {
     ]),
     { k: L.backlogKey('inquiries', null), f: 'cells', name: 'פניות', sub: 'פתוחות', sep: true, first: true },
   ];
-  const cum = S.cumEntry;
-  if (cum) syncCum();
+  syncCum();
   const cell = (k, f, ym) => {
     const v = d[f][k]?.[ym];
     const o = d.orig[f][k]?.[ym];
     const changed = (Number(v) || 0) !== (Number(o) || 0);
-    if (!cum) return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
+    if (!isCumRow(k)) return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
     const c = d.cum[f][k]?.[ym];
     const bad = d.cumErr.has(f + '|' + k + '|' + ym);
     return `<td><input class="num ${changed ? 'changed' : ''} ${bad ? 'bad' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${c ? esc(c) : ''}" placeholder="0" aria-label="מ-1 ב${L.monthLabel(ym)} ואילך"><div class="cdiff" data-diff="${f}|${k}|${ym}">${cdiffText(f, k, ym)}</div></td>`;
@@ -295,15 +295,14 @@ function entryTable() {
       <thead><tr><th class="sticky">משרד</th>${months.map(ym => {
         const lvl = L.levelFor(L.monthAgeDays(ym, d.date), th());
         const [yy, mm] = ym.split('-');
-        return cum ? `<th class="m lvl-${lvl}">מ-1.${Number(mm)}<small>.${yy.slice(2)}</small></th>` : `<th class="m lvl-${lvl}">${L.monthLabel(ym, true)}</th>`;
+        return `<th class="m lvl-${lvl}">${L.monthLabel(ym, true)}<small class="from">מ-1.${Number(mm)}</small></th>`;
       }).join('')}<th class="tot">סה״כ</th></tr></thead>
-      <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''} ${r.first ? 'first' : 'sub'}"><th class="sticky">${r.name ? `<b>${esc(r.name)}</b> ` : ''}<span class="subl">${r.sub}</span></th>${months.map(ym => cell(r.k, r.f, ym)).join('')}<td class="tot" data-tot="${r.f}|${r.k}">${fmt(rowTotal(r.k, r.f))}</td></tr>`).join('')}</tbody>
+      <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''} ${r.first ? 'first' : 'sub'}"><th class="sticky">${r.name ? `<b>${esc(r.name)}</b> ` : ''}<span class="subl">${r.sub}</span>${r.first ? `<button class="mode-chip ${isCumRow(r.k) ? 'on' : ''}" data-act="row-cum" data-k="${esc(r.k)}" title="אופן ההזנה למשרד הזה. לחיצה מחליפה.">${isCumRow(r.k) ? 'מצטבר' : 'לפי חודש'}</button>` : ''}</th>${months.map(ym => cell(r.k, r.f, ym)).join('')}<td class="tot" data-tot="${r.f}|${r.k}">${fmt(rowTotal(r.k, r.f))}</td></tr>`).join('')}</tbody>
     </table>
   </div>
   <div class="entry-actions">
     <button class="btn ghost sm" data-act="entry-more-months">＋ חודש מוקדם יותר</button>
-    <label class="check cum-toggle"><input type="checkbox" data-act="entry-cum" ${cum ? 'checked' : ''}> הזנה מצטברת: כמה יש מה-1 בחודש ואילך</label>
-    ${cum ? '<span class="muted small">רושמים כמה יש מ-1.12 ואילך, כמה מ-1.11 ואילך וכן הלאה. האפליקציה מחשבת את ההפרש לכל חודש (המספר הקטן מתחת). תא ריק = אין דוחות מאותו חודש.</span>' : ''}
+    <span class="muted small">לכל משרד בוחרים אופן הזנה בכפתור שליד השם: <b>מצטבר</b> = רושמים כמה יש מ-1.12 ואילך, מ-1.11 ואילך וכן הלאה, והאפליקציה מחשבת את ההפרש לכל חודש (המספר הקטן מתחת). <b>לפי חודש</b> = רושמים כמה יש מכל חודש. המעבר לא מוחק נתונים.</span>
     <span class="muted small">המספרים הועתקו מהעדכון הקודם. מתקנים רק מה שהשתנה. „בטיפול" = כבר אצל עובד; „במאגר" = עוד לא נלקח.</span>
   </div>`;
 }
@@ -324,6 +323,16 @@ function entryForm({ inline = false } = {}) {
   </div>`;
 }
 
+/** מצייר מחדש את טבלת ההזנה בלי לקפוץ: שומר על מיקום הגלילה. */
+function redrawEntryTable() {
+  const w0 = $('#entry-table .entry-wrap');
+  const pos = w0 ? [w0.scrollLeft, w0.scrollTop] : null;
+  const y = window.scrollY;
+  $('#entry-table').innerHTML = entryTable();
+  const w = $('#entry-table .entry-wrap');
+  if (w && pos) { w.scrollLeft = pos[0]; w.scrollTop = pos[1]; }
+  window.scrollTo(0, y);
+}
 /** הטקסט הקטן מתחת לתא המצטבר: כמה מהחודש הזה, או למה זה שגוי. */
 function cdiffText(f, k, ym) {
   const d = S.draft;
@@ -332,19 +341,22 @@ function cdiffText(f, k, ym) {
   return v ? `בחודש: ${fmt(v)}` : '';
 }
 /** הזנה מצטברת: לכל שורה, C(חודש) = כמה יש מה-1 באותו חודש ואילך. */
+function isCumRow(k) { return S.cumBy[k] ?? S.cumEntry; }
 function syncCum() {
   const d = S.draft;
   if (d.cum) return;
-  const months = draftMonths();
   d.cum = { cells: {}, treat: {} };
   d.cumErr = new Set();
-  for (const f of ['cells', 'treat']) for (const k of Object.keys(d[f])) {
-    const row = d[f][k] || {};
-    const c = {};
-    let acc = 0;
-    for (const ym of [...months].reverse()) { acc += Number(row[ym]) || 0; if (acc) c[ym] = acc; }
-    d.cum[f][k] = c;
-  }
+  for (const f of ['cells', 'treat']) for (const k of Object.keys(d[f])) buildCumRow(f, k);
+}
+/** בונה את הערכים המצטברים של שורה מתוך הכמויות לפי חודש. */
+function buildCumRow(f, k) {
+  const d = S.draft;
+  const row = d[f][k] || {};
+  const c = {};
+  let acc = 0;
+  for (const ym of [...draftMonths()].reverse()) { acc += Number(row[ym]) || 0; if (acc) c[ym] = acc; }
+  d.cum[f][k] = c;
 }
 /** מחשב מחדש את הכמות לכל חודש מתוך הערכים המצטברים של השורה. תא ריק = כמו החודש שאחריו (0 בחודש הזה). */
 function recomputeCumRow(f, k) {
@@ -372,7 +384,7 @@ function bindEntry(root) {
       const { k, ym, f } = inp.dataset;
       const box = S.draft[f];
       box[k] = box[k] || {};
-      if (S.cumEntry) {
+      if (isCumRow(k)) {
         const cb = S.draft.cum[f];
         cb[k] = cb[k] || {};
         if (v === '') delete cb[k][ym]; else cb[k][ym] = Number(v);
@@ -387,6 +399,7 @@ function bindEntry(root) {
         });
       } else {
         if (v === '' || v === '0') delete box[k][ym]; else box[k][ym] = Number(v);
+        if (S.draft.cum) buildCumRow(f, k);
         inp.classList.toggle('changed', (Number(v) || 0) !== (Number(S.draft.orig[f][k]?.[ym]) || 0));
       }
       const tot = root.querySelector(`[data-tot="${CSS.escape(f + '|' + k)}"]`);
@@ -400,7 +413,7 @@ function bindEntry(root) {
 async function saveDraft() {
   const d = S.draft;
   if (!d.date) return toast('צריך לבחור תאריך', 'err');
-  if (S.cumEntry && d.cumErr?.size) return toast('יש חודש שבו הכמות המצטברת קטנה מהחודש שאחריו (מסומן באדום). צריך לתקן לפני שמירה.', 'err');
+  if (d.cumErr?.size) return toast('יש חודש שבו הכמות המצטברת קטנה מהחודש שאחריו (מסומן באדום). צריך לתקן לפני שמירה.', 'err');
   const recs = [];
   const now = db.nowIso();
   for (const [k, months] of Object.entries(d.cells)) {
@@ -1098,8 +1111,16 @@ async function onAct(act, el) {
     case 'hist-all': { const k = el.dataset.key; S.histAll.has(k) ? S.histAll.delete(k) : S.histAll.add(k); render(); break; }
     case 'card-toggle': { if (el.tagName === 'ARTICLE' && window.event?.target?.closest?.('.mbreak, .mhist')) break; const k = el.dataset.key; S.openCards.has(k) ? S.openCards.delete(k) : S.openCards.add(k); render(); break; }
     case 'entry-save': await saveDraft(); break;
-    case 'entry-more-months': S.draft.extra++; S.draft.cum = null; $('#entry-table').innerHTML = entryTable(); break;
-    case 'entry-cum': S.cumEntry = el.checked; pref('entry_cum', el.checked ? '1' : '0'); S.draft.cum = null; $('#entry-table').innerHTML = entryTable(); break;
+    case 'entry-more-months': S.draft.extra++; S.draft.cum = null; redrawEntryTable(); break;
+    case 'row-cum': {
+      const k = el.dataset.k;
+      // שגיאות בשורות של המשרד הזה נמחקות (החודש השגוי פשוט לא נשמר); הכמויות לפי חודש נשארות כמו שהן
+      if (S.draft.cumErr) for (const e of [...S.draft.cumErr]) if (e.split('|').slice(1, 3).join('|') === k) S.draft.cumErr.delete(e);
+      S.cumBy[k] = !isCumRow(k); pref('entry_cum_by', JSON.stringify(S.cumBy));
+      syncCum();
+      for (const f of ['cells', 'treat']) if (S.draft[f][k]) buildCumRow(f, k);
+      redrawEntryTable(); break;
+    }
     case 'backup': await doBackup(); break;
     case 'export-csv': await shareOrDownload(exportName('csv'), X.toCsv(report()), 'text/csv'); break;
     case 'export-json': await shareOrDownload(exportName('json'), X.toJson(report()), 'application/json'); break;
