@@ -36,7 +36,10 @@ export async function restoreSnapshot(id) {
   if (!snap) throw new Error('העותק לא נמצא');
   const cur = await payload();
   await db.putRaw('auto_backups', { id: 'before-restore', created_at: cur.exported_at, payload: cur });
-  for (const s of db.STORES) { await db.clear(s); await db.putMany(s, snap.payload.data[s] || []); }
+  for (const s of db.STORES) {
+    if (s === 'activity') { await db.putMany(s, snap.payload.data[s] || []); continue; } // היומן לא חוזר אחורה: רק מתמזג
+    await db.clear(s); await db.putMany(s, snap.payload.data[s] || []);
+  }
 }
 
 /* ---------- תיקייה במחשב ---------- */

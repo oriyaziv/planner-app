@@ -3,12 +3,12 @@
 
 const DB_NAME = 'planner';
 const DB_VERSION = 4;
-export const STORES = ['offices', 'backlog', 'intake', 'office_skills', 'emp_prefs', 'output_import', 'site_snapshot', 'plans', 'settings'];
+export const STORES = ['offices', 'backlog', 'intake', 'office_skills', 'emp_prefs', 'output_import', 'site_snapshot', 'plans', 'settings', 'activity'];
 // מאגרים מקומיים בלבד, שלא נכנסים לקובץ הגיבוי: גיבויים אוטומטיים במכשיר והגדרות המכשיר (כמו תיקיית הגיבוי)
 export const LOCAL_STORES = ['auto_backups', 'meta'];
 const KEYS = {
   offices: 'id', backlog: 'id', intake: 'id', office_skills: 'id', emp_prefs: 'id', output_import: 'id',
-  site_snapshot: 'id', plans: 'id', settings: 'id', auto_backups: 'id', meta: 'id',
+  site_snapshot: 'id', plans: 'id', settings: 'id', activity: 'id', auto_backups: 'id', meta: 'id',
 };
 
 const SIDE_NAME = 'planner-extra';

@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.1';
+const APP_VERSION = '0.9.2';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -31,7 +31,7 @@ const TABS = [
 /* ---------- מצב ---------- */
 const S = {
   progDays: 30, progUnit: 'total', progOpen: new Set(),
-  openCards: new Set(), openHist: new Set(), histAll: new Set(),
+  openCards: new Set(), activity: [], actShow: 30, openHist: new Set(), histAll: new Set(),
   offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
@@ -77,6 +77,7 @@ async function loadAll() {
   S.siteIx = S.site?.data ? SITE.indexSite(S.site.data) : null;
   S.prefs = (await db.all('emp_prefs')).filter(x => !x.deleted);
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
+  S.activity = (await db.all('activity')).sort((a, b) => b.at.localeCompare(a.at));
 }
 
 /* ---------- עזרי ממשק ---------- */
@@ -88,6 +89,46 @@ function toast(msg, kind = '') {
   document.body.appendChild(t);
   requestAnimationFrame(() => t.classList.add('show'));
   setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); }, 2600);
+}
+
+/** הודעה עם כפתור (למשל „ביטול"), לכמה שניות. */
+function toastAction(msg, label, fn, ms = 8000) {
+  document.querySelectorAll('.toast').forEach(x => x.remove());
+  const t = document.createElement('div');
+  t.className = 'toast ok has-act';
+  t.innerHTML = `<span>${esc(msg)}</span><button class="toast-btn">${esc(label)}</button>`;
+  document.body.appendChild(t);
+  requestAnimationFrame(() => t.classList.add('show'));
+  const close = () => { t.classList.remove('show'); setTimeout(() => t.remove(), 300); };
+  t.querySelector('button').onclick = async () => { close(); await fn(); };
+  setTimeout(close, ms);
+}
+
+/* ---------- יומן פעולות ---------- */
+const ACT_KEEP = 400;
+const ACT_ICON = { save: '💾', delete: '🗑', restore: '↩', site: '⬆', output: '📊', merge: '🔀', backup_restore: '⏪', settings: '⚙' };
+/** רושם פעולה ביומן. prev = רשומות שהוחלפו או נמחקו, כדי שאפשר יהיה להחזיר אותן. */
+async function logAct(kind, text, { details = [], prev = null } = {}) {
+  const now = db.nowIso();
+  const rec = { id: now + '-' + Math.random().toString(36).slice(2, 7), at: now, kind, text, details, prev, updated_at: now };
+  try {
+    await db.put('activity', rec, true);
+    S.activity.unshift(rec);
+    if (S.activity.length > ACT_KEEP) for (const old of S.activity.splice(ACT_KEEP)) await db.del('activity', old.id);
+  } catch (e) { console.warn('activity log', e); }
+  return rec;
+}
+const timeLabel = iso => { const d = new Date(iso); const z = n => String(n).padStart(2, '0'); return `${d.getDate()}.${d.getMonth() + 1}.${String(d.getFullYear()).slice(2)} ${z(d.getHours())}:${z(d.getMinutes())}`; };
+const officeName = id => id == null ? 'פניות' : (S.offices.find(o => o.id === id)?.name || 'משרד שנמחק');
+
+/** מחזיר צילומי עומס שהוחלפו או נמחקו (מתוך היומן). מה שיוחלף עכשיו נשמר ביומן, כך שאפשר לחזור שוב. */
+async function restoreRecords(recs, label) {
+  const now = db.nowIso();
+  const cur = recs.map(r => S.backlog.find(x => x.id === r.id)).filter(Boolean);
+  await db.putMany('backlog', recs.map(r => { const x = { ...r, updated_at: now }; delete x.deleted; return x; }));
+  S.backlog = await db.all('backlog');
+  await logAct('restore', label, { prev: cur.length ? cur : null, details: recs.map(r => `${officeName(r.office_id)}: ${fmt(L.snapTotal(r))}`) });
+  S.draft = null;
 }
 
 function openDialog(html, { wide = false } = {}) {
@@ -286,7 +327,7 @@ function entryTable() {
     if (!isCumRow(k)) return `<td><input class="num ${changed ? 'changed' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${v ? esc(v) : ''}" placeholder="0" aria-label="${ym}"></td>`;
     const c = d.cum[f][k]?.[ym];
     const bad = d.cumErr.has(f + '|' + k + '|' + ym);
-    return `<td><input class="num ${changed ? 'changed' : ''} ${bad ? 'bad' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${c ? esc(c) : ''}" placeholder="0" aria-label="מ-1 ב${L.monthLabel(ym)} ואילך"><div class="cdiff" data-diff="${f}|${k}|${ym}">${cdiffText(f, k, ym)}</div></td>`;
+    return `<td><input class="num ${changed ? 'changed' : ''} ${bad ? 'bad' : ''}" inputmode="numeric" pattern="[0-9]*" data-k="${k}" data-f="${f}" data-ym="${ym}" value="${c ? esc(c) : ''}" placeholder="${cumCarry(f, k, ym)}" aria-label="מ-1 ב${L.monthLabel(ym)} ואילך"><div class="cdiff" data-diff="${f}|${k}|${ym}">${cdiffText(f, k, ym)}</div></td>`;
   };
   const rowTotal = (k, f) => Object.values(d[f][k] || {}).reduce((a, b) => a + (Number(b) || 0), 0);
   return `
@@ -307,17 +348,74 @@ function entryTable() {
   </div>`;
 }
 
+/** כמה תאים שונו מהעדכון הקודם (עוד לא נשמרו). */
+function draftChanges(d = S.draft) {
+  if (!d) return 0;
+  let n = 0;
+  for (const f of ['cells', 'treat']) {
+    const keys = new Set([...Object.keys(d[f] || {}), ...Object.keys(d.orig[f] || {})]);
+    for (const k of keys) {
+      const a = d[f][k] || {}, b = d.orig[f][k] || {};
+      for (const ym of new Set([...Object.keys(a), ...Object.keys(b)])) if ((Number(a[ym]) || 0) !== (Number(b[ym]) || 0)) n++;
+    }
+  }
+  return n;
+}
+const DRAFT_KEY = 'planner.draft';
+let draftTimer = null;
+/** טיוטה במכשיר: נשמרת תוך כדי הקלדה, כדי ששום דבר לא יאבד אם הדף נסגר. */
+function storeDraftNow() {
+  const d = S.draft;
+  if (!d) return;
+  if (!draftChanges(d)) { localStorage.removeItem(DRAFT_KEY); return; }
+  localStorage.setItem(DRAFT_KEY, JSON.stringify({ saved_at: new Date().toISOString(), date: d.date, cells: d.cells, treat: d.treat, orig: d.orig, extra: d.extra }));
+}
+function storeDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(storeDraftNow, 300); }
+function dropStoredDraft() { clearTimeout(draftTimer); localStorage.removeItem(DRAFT_KEY); S.draftRestored = null; }
+/** טיוטה חדשה, או זו שלא נשמרה בפעם הקודמת. */
+function startDraft() {
+  try {
+    const x = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+    if (x && x.cells && x.orig) {
+      const d = { date: x.date || L.todayStr(), cells: x.cells, treat: x.treat || {}, orig: x.orig, extra: x.extra || 0 };
+      if (draftChanges(d)) { S.draftRestored = x.saved_at; return d; }
+    }
+  } catch { /* טיוטה פגומה: מתעלמים */ }
+  localStorage.removeItem(DRAFT_KEY);
+  S.draftRestored = null;
+  return newDraft();
+}
+function dirtyText() { const n = draftChanges(); return n ? `${n} ${n === 1 ? 'שינוי' : 'שינויים'} עוד לא ${n === 1 ? 'נשמר' : 'נשמרו'}` : ''; }
+function updateDirty() {
+  const n = draftChanges();
+  document.querySelectorAll('.entry-save').forEach(x => x.classList.toggle('dirty', n > 0));
+  document.querySelectorAll('#dirty-n').forEach(x => { x.textContent = dirtyText(); });
+}
+/** יציאה מההזנה: אם יש שינויים שלא נשמרו, שואלים. מחזיר 'save' | 'discard' | 'stay'. */
+function askUnsaved() {
+  if (!draftChanges()) return Promise.resolve('discard');
+  return new Promise(res => {
+    const dlg = openDialog(`<h2>יש שינויים שלא נשמרו</h2><p>${esc(dirtyText())}. מה לעשות?</p>
+      <div class="btn-row end"><button class="btn primary" data-r="save">💾 שמירה</button><button class="btn ghost danger" data-r="discard">יציאה בלי לשמור</button><button class="btn ghost" data-r="stay">להישאר</button></div>`);
+    let done = false;
+    dlg.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) { done = true; dlg.close(); res(b.dataset.r); } });
+    dlg.addEventListener('close', () => { if (!done) res('stay'); });
+  });
+}
+
 function entryForm({ inline = false } = {}) {
-  if (!S.draft) S.draft = newDraft();
+  if (!S.draft) S.draft = startDraft();
   return `
   <div class="entry-form ${inline ? 'inline' : ''}">
+    ${S.draftRestored ? `<div class="banner warn">חזרת לטיוטה שלא נשמרה מ-${esc(timeLabel(S.draftRestored))}. <button class="btn sm ghost" data-act="draft-drop">מחיקת הטיוטה</button></div>` : ''}
     <div class="entry-top">
       <label>תאריך הצילום <input type="date" id="entry-date" value="${S.draft.date}" max="${L.todayStr()}"></label>
       ${inline ? '' : legend()}
     </div>
     <div id="entry-table">${entryTable()}</div>
-    <div class="entry-save">
+    <div class="entry-save ${draftChanges() ? 'dirty' : ''}">
       <button class="btn primary" data-act="entry-save">💾 שמירת צילום מצב</button>
+      <span id="dirty-n" class="dirty-n">${dirtyText()}</span>
       ${inline ? '<button class="btn ghost" data-act="entry-reset">ביטול שינויים</button>' : '<button class="btn ghost" data-act="entry-close">ביטול</button>'}
     </div>
   </div>`;
@@ -341,6 +439,13 @@ function cdiffText(f, k, ym) {
   return v ? `בחודש: ${fmt(v)}` : '';
 }
 /** הזנה מצטברת: לכל שורה, C(חודש) = כמה יש מה-1 באותו חודש ואילך. */
+/** הערך המצטבר בפועל של תא (גם כשהוא ריק: כמו החודש החדש ממנו). */
+function cumCarry(f, k, ym) {
+  const c = S.draft.cum?.[f]?.[k] || {};
+  let v = 0;
+  for (const m of [...draftMonths()].reverse()) { if (c[m] != null) v = Math.max(v, c[m]); if (m === ym) return v; }
+  return v;
+}
 function isCumRow(k) { return S.cumBy[k] ?? S.cumEntry; }
 function syncCum() {
   const d = S.draft;
@@ -355,7 +460,8 @@ function buildCumRow(f, k) {
   const row = d[f][k] || {};
   const c = {};
   let acc = 0;
-  for (const ym of [...draftMonths()].reverse()) { acc += Number(row[ym]) || 0; if (acc) c[ym] = acc; }
+  // רק חודשים שיש בהם דוחות מקבלים ערך; חודש בלי דוחות נשאר ריק ו„הולך אחרי" החודש החדש ממנו (מוצג באפור)
+  for (const ym of [...draftMonths()].reverse()) { const n = Number(row[ym]) || 0; acc += n; if (n) c[ym] = acc; }
   d.cum[f][k] = c;
 }
 /** מחשב מחדש את הכמות לכל חודש מתוך הערכים המצטברים של השורה. תא ריק = כמו החודש שאחריו (0 בחודש הזה). */
@@ -394,6 +500,7 @@ function bindEntry(root) {
           const y = x.dataset.ym, val = S.draft[f][k][y], bad = S.draft.cumErr.has(f + '|' + k + '|' + y);
           x.classList.toggle('changed', (Number(val) || 0) !== (Number(S.draft.orig[f][k]?.[y]) || 0));
           x.classList.toggle('bad', bad);
+          x.placeholder = cumCarry(f, k, y);
           const dv = x.parentElement.querySelector('.cdiff');
           if (dv) dv.textContent = cdiffText(f, k, y);
         });
@@ -406,6 +513,7 @@ function bindEntry(root) {
       if (tot) tot.textContent = fmt(Object.values(S.draft[f][k]).reduce((a, b) => a + (Number(b) || 0), 0));
     }
     if (e.target.id === 'entry-date') S.draft.date = e.target.value || L.todayStr();
+    updateDirty(); storeDraft();
   });
   root.addEventListener('focusin', e => { if (e.target.matches('input.num')) e.target.select(); });
 }
@@ -424,8 +532,22 @@ async function saveDraft() {
     if (kind === 'reports') rec.treat = clean(d.treat[k]);
     recs.push(rec);
   }
+  // מה השתנה בכל שורה, ומה מוחלף (שמירה נוספת באותו יום): הכול נרשם ביומן
+  const details = [], prev = [];
+  const sig = r => JSON.stringify([r?.months || {}, r?.treat || {}]);
+  for (const rec of recs) {
+    const old = S.backlog.find(r => r.id === rec.id && !r.deleted);
+    if (old && sig(old) !== sig(rec)) prev.push(old);
+    const k = L.backlogKey(rec.kind, rec.office_id);
+    const before = old || (L.groupSnapshots(S.backlog).get(k) || []).find(r => r.date < rec.date);
+    const a = before ? L.snapTotal(before) : 0, b = L.snapTotal(rec);
+    if ((!before && b) || (before && sig(before) !== sig(rec))) details.push(`${officeName(rec.office_id)}: ${before ? `היה ${fmt(a)}, עכשיו ${fmt(b)}` : `${fmt(b)} (ראשון)`}${before && a === b ? ' (שינוי בחלוקה לחודשים)' : ''}`);
+  }
   await db.putMany('backlog', recs);
   S.backlog = await db.all('backlog');
+  const sameDay = prev.length ? ` · החליף שמירה קודמת מהיום (${timeLabel(prev[0].updated_at).split(' ')[1]})` : '';
+  await logAct('save', `עדכון עומס ל-${L.dayLabel(d.date)}: ${details.length ? `${details.length} ${details.length === 1 ? 'שורה השתנתה' : 'שורות השתנו'}` : 'בלי שינויים'}${sameDay}`, { details, prev: prev.length ? prev : null });
+  dropStoredDraft();
   S.draft = null;
   S.entryOpen = false;
   toast(`נשמר צילום מצב ל-${L.dayLabel(d.date)}`, 'ok');
@@ -508,8 +630,9 @@ function moreView() {
     <p class="small">גיבוי אחרון במכשיר הזה: <b>${lastBackup() ? L.dayLabel(lastBackup().slice(0, 10)) : 'אף פעם'}</b></p>
   </section>
   ${autoBackupView()}
-  ${settingsView()}
+  ${activityView()}
   ${historyView()}
+  ${settingsView()}
   <section class="panel">
     <h2>על האפליקציה</h2>
     <p class="small">גרסה ${APP_VERSION}. כל הנתונים נשמרים רק במכשיר הזה. ${S.persisted ? '✅ הדפדפן התחייב לא למחוק אותם.' : '⚠️ הדפדפן עדיין לא התחייב לא למחוק את הנתונים. התקנה כאפליקציה (במסך הבית) בדרך כלל פותרת את זה.'}</p>
@@ -652,6 +775,21 @@ function settingsView() {
         ${o.source === 'site' ? '' : `<button class="btn sm ghost" data-act="office-rename" data-id="${o.id}">שינוי שם</button>`}
       </li>`).join('')}</ul>
     <div class="btn-row"><input id="new-office" placeholder="שם משרד חדש"><button class="btn" data-act="office-add">＋ הוספה</button></div>
+  </section>`;
+}
+
+function activityView() {
+  const list = S.activity.slice(0, S.actShow);
+  return `
+  <section class="panel act-panel">
+    <h2>יומן פעולות</h2>
+    <p class="muted small">כל שמירה, מחיקה, טעינה ושחזור, עם תאריך ושעה. „החזרה" מחזירה צילום מצב שנמחק או שהוחלף בשמירה נוספת באותו יום.</p>
+    ${list.length ? `<ul class="act-list">${list.map(a => `<li class="act-${a.kind}">
+      <div class="act-top"><span class="act-time">${timeLabel(a.at)}</span>${a.prev?.length ? `<button class="btn sm ghost" data-act="act-restore" data-id="${esc(a.id)}">↩ החזרה</button>` : ''}</div>
+      <div>${ACT_ICON[a.kind] || '•'} ${esc(a.text)}</div>
+      ${a.details?.length ? `<details><summary>פירוט</summary><ul class="act-det">${a.details.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+    </li>`).join('')}</ul>${S.activity.length > list.length ? '<button class="btn sm ghost" data-act="act-more">הצגת פעולות קודמות</button>' : ''}`
+    : '<p class="muted">עוד אין פעולות. היומן מתחיל מעכשיו.</p>'}
   </section>`;
 }
 
@@ -990,6 +1128,7 @@ async function importSite(d, fileName) {
     await loadAll();
     S.draft = null;
     dlg.close();
+    await logAct('site', `נטענו נתוני אתר: ${x.active} עובדים פעילים, קובץ מ-${L.dayLabel(d.generated_at.slice(0, 10))}${sync.added.length ? ` · משרדים חדשים: ${sync.added.join(', ')}` : ''}`);
     toast(`נטענו ${x.active} עובדים`, 'ok');
     render();
   };
@@ -1018,6 +1157,7 @@ async function importOutputXlsx(f) {
     await db.putMany('output_import', parsed.months.map(m => ({ id: m.ym, file: f.name, rows: m.rows, reports: m.reports, inquiries: m.inquiries, updated_at: db.nowIso() })));
     await loadAll();
     dlg.close();
+    await logAct('output', `נטענה תפוקה מאקסל (${f.name}): ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, { details: parsed.months.map(m => `${L.monthLabel(m.ym)}: ${fmt(m.reports)} דוחות, ${fmt(m.inquiries)} פניות`) });
     toast(`נטענה תפוקה: ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, 'ok');
     render();
   };
@@ -1063,6 +1203,7 @@ async function doRestore() {
     await loadAll();
     dlg.close();
     S.draft = null;
+    await logAct('merge', `שחזור / מיזוג מקובץ ${f.name}${d.nAdd ? ` · נוספו ${d.nAdd}` : ''}${d.nUpdate ? ` · עודכנו ${d.nUpdate}` : ''}`, { details: [d.add, d.update].filter(Boolean) });
     toast('המיזוג הסתיים', 'ok');
     render();
   };
@@ -1099,11 +1240,31 @@ async function onAct(act, el) {
       const id = el.dataset.id;
       if (!confirm(id === 'before-restore' ? 'לחזור למצב שלפני השחזור האחרון?' : `לחזור למצב מ-${L.dayLabel(id)}? כל מה שהשתנה מאז יוחלף (המצב הנוכחי יישמר כ„לפני השחזור").`)) return;
       await AB.restoreSnapshot(id); await loadAll(); await refreshBackupState(); S.draft = null;
+      await logAct('backup_restore', id === 'before-restore' ? 'בוטל השחזור האחרון (חזרה למצב שלפניו)' : `שוחזר גיבוי אוטומטי מ-${L.dayLabel(id)}`);
       toast('הנתונים שוחזרו', 'ok'); render(); break;
     }
-    case 'entry-open': S.draft = newDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
-    case 'entry-close': S.draft = null; S.entryOpen = false; render(); break;
-    case 'entry-reset': S.draft = null; render(); break;
+    case 'entry-open': S.draft = startDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
+    case 'entry-close': case 'entry-reset': {
+      const r = await askUnsaved();
+      if (r === 'stay') break;
+      if (r === 'save') { await saveDraft(); break; }
+      dropStoredDraft(); S.draft = null;
+      if (act === 'entry-close') S.entryOpen = false;
+      render(); break;
+    }
+    case 'draft-drop': {
+      if (!confirm('למחוק את הטיוטה שלא נשמרה? יוצגו המספרים מהעדכון האחרון.')) break;
+      dropStoredDraft(); S.draft = null; render(); break;
+    }
+    case 'act-more': S.actShow += 50; render(); break;
+    case 'act-restore': {
+      const a = S.activity.find(x => x.id === el.dataset.id);
+      if (!a?.prev?.length) break;
+      const dates = [...new Set(a.prev.map(r => r.date))].map(L.dayLabel).join(', ');
+      if (!confirm(`להחזיר את צילום המצב מ-${dates} כפי שהיה לפני הפעולה הזו? מה שיש עכשיו באותו יום יישמר ביומן, כך שאפשר לחזור גם ממנו.`)) break;
+      await restoreRecords(a.prev, `הוחזר צילום מצב מ-${dates} (מהיומן: „${a.text.slice(0, 40)}${a.text.length > 40 ? '…' : ''}")`);
+      toast('הוחזר', 'ok'); render(); break;
+    }
     case 'prog-unit': S.progUnit = el.dataset.unit; render(); break;
     case 'prog-period': S.progDays = Number(el.dataset.days); render(); break;
     case 'prog-toggle': { const k = el.dataset.key; S.progOpen.has(k) ? S.progOpen.delete(k) : S.progOpen.add(k); render(); break; }
@@ -1134,9 +1295,9 @@ async function onAct(act, el) {
     case 'backup-share': await doShareBackup(); break;
     case 'restore': case 'open-file': await doRestore(); break;
     case 'settings-open': {
-      const dlg = openDialog(`<div class="dlg-scroll">${settingsView()}${historyView()}</div><div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`, { wide: true });
+      const dlg = openDialog(`<div class="dlg-scroll">${settingsView()}${historyView()}${activityView()}</div><div class="btn-row end"><button class="btn ghost" data-cancel>סגירה</button></div>`, { wide: true });
       dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
-      dlg.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) onAct(b.dataset.act, b).then(() => { if (dlg.open) { dlg.querySelector('.dlg-scroll').innerHTML = settingsView() + historyView(); } }); });
+      dlg.addEventListener('click', e => { const b = e.target.closest('[data-act]'); if (b) onAct(b.dataset.act, b).then(() => { if (dlg.open) { dlg.querySelector('.dlg-scroll').innerHTML = settingsView() + historyView() + activityView(); } }); });
       break;
     }
     case 'settings-save': {
@@ -1155,6 +1316,7 @@ async function onAct(act, el) {
         inquiry_target_days: n('#set-inq-days') || 14, inquiry_people: Math.max(0, n('#set-inq-people') || 0) });
       S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);
       S.themePref = $('#set-theme', root).value; pref('theme', S.themePref);
+      await logAct('settings', 'ההגדרות נשמרו');
       toast('ההגדרות נשמרו', 'ok');
       const dlg = el.closest('dialog');
       if (dlg) dlg.close();
@@ -1188,22 +1350,30 @@ async function onAct(act, el) {
       const o = S.outputs.find(x => x.id === el.dataset.id);
       if (!o || !confirm(`להסיר את התפוקה של ${L.monthLabel(o.id)} שנטענה מאקסל? (נתוני האתר עצמם לא משתנים)`)) return;
       await db.put('output_import', { ...o, rows: [], deleted: true });
-      await loadAll(); render();
+      await loadAll();
+      await logAct('output', `הוסרה תפוקה מאקסל: ${L.monthLabel(o.id)}${o.file ? ` (${o.file})` : ''}`);
+      render();
       break;
     }
     case 'snap-del': {
       const d = el.dataset.date;
       if (!confirm(`למחוק את צילום המצב מ-${L.dayLabel(d)}?`)) return;
-      // מחיקה רכה: כך היא עוברת גם למכשיר השני דרך הגיבוי.
+      // מחיקה רכה: כך היא עוברת גם למכשיר השני דרך הגיבוי. הרשומות נשמרות ביומן כדי שאפשר יהיה להחזיר.
       const now = db.nowIso();
-      await db.putMany('backlog', S.backlog.filter(r => r.date === d).map(r => ({ ...r, deleted: true, updated_at: now })));
-      S.backlog = await db.all('backlog'); S.draft = null; render();
+      const gone = S.backlog.filter(r => r.date === d && !r.deleted);
+      await db.putMany('backlog', gone.map(r => ({ ...r, deleted: true, updated_at: now })));
+      S.backlog = await db.all('backlog'); S.draft = null;
+      await logAct('delete', `נמחק צילום מצב מ-${L.dayLabel(d)} (${fmt(gone.reduce((a, r) => a + L.snapTotal(r), 0))} ממתינים)`, { prev: gone, details: gone.map(r => `${officeName(r.office_id)}: ${fmt(L.snapTotal(r))}`) });
+      render();
+      toastAction(`נמחק צילום המצב מ-${L.dayLabel(d)}`, 'ביטול', async () => { await restoreRecords(gone, `בוטלה מחיקת צילום המצב מ-${L.dayLabel(d)}`); toast('המחיקה בוטלה', 'ok'); render(); });
       break;
     }
   }
 }
 
 function bindGlobal() {
+  window.addEventListener('beforeunload', e => { if (S.draft && draftChanges()) { storeDraftNow(); e.preventDefault(); e.returnValue = ''; } });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && S.draft) storeDraftNow(); });
   document.addEventListener('click', e => {
     if (e.target.closest('dialog')) return; // לדיאלוגים יש מאזינים משלהם
     const tab = e.target.closest('[data-tab]');

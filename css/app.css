@@ -371,3 +371,17 @@ table.prio td .bad { color: var(--red); } table.prio td .good { color: var(--gre
 table.entry .mode-chip { display: block; margin-top: .25rem; font: inherit; font-size: .7rem; border: 1px solid var(--border); background: var(--card2); color: var(--muted); border-radius: 999px; padding: .05rem .5rem; cursor: pointer; white-space: nowrap; }
 table.entry .mode-chip.on { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); font-weight: 700; }
 table.entry th.m small.from { display: block; font-size: .65rem; font-weight: 400; opacity: .75; }
+/* שמירה, טיוטה ויומן */
+.entry-save { align-items: center; flex-wrap: wrap; }
+.entry-save .dirty-n { font-size: .85rem; color: var(--orange); font-weight: 700; }
+.entry-save.dirty .btn.primary { box-shadow: 0 0 0 3px color-mix(in srgb, var(--orange) 45%, transparent); }
+.btn.danger { color: var(--red); border-color: var(--red); }
+.toast.has-act { display: flex; align-items: center; gap: .8rem; }
+.toast-btn { font: inherit; font-weight: 700; background: rgba(255,255,255,.2); color: inherit; border: 1px solid rgba(255,255,255,.6); border-radius: 999px; padding: .2rem .8rem; cursor: pointer; }
+.act-list { list-style: none; padding: 0; margin: 0; }
+.act-list > li { border-bottom: 1px solid var(--border); padding: .5rem 0; font-size: .9rem; }
+.act-top { display: flex; justify-content: space-between; align-items: center; gap: .5rem; }
+.act-time { color: var(--muted); font-size: .8rem; direction: ltr; unicode-bidi: isolate; }
+.act-list details summary { cursor: pointer; color: var(--muted); font-size: .8rem; }
+.act-det { margin: .2rem 0; padding-inline-start: 1.2rem; font-size: .85rem; }
+.act-delete > div:nth-child(2) { color: var(--red); }
