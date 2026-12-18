@@ -387,3 +387,12 @@ table.entry th.m small.from { display: block; font-size: .65rem; font-weight: 40
 .act-delete > div:nth-child(2) { color: var(--red); }
 .out-cov { margin: .4rem 0; padding: .45rem .7rem; border-radius: 10px; background: var(--card2); border: 1px solid var(--border); font-size: .9rem; }
 .out-cov.warn { background: var(--orange-soft); border: 1px solid var(--orange); }
+.prog-range { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: .5rem; align-items: center; }
+.prog-range label { display: flex; align-items: center; gap: .3rem; font-size: .9rem; }
+.emp-pick { margin: .3rem 0 .6rem; }
+.emp-pick input[type=search] { width: 100%; max-width: 360px; }
+.vs { font-size: .72rem; font-weight: 600; }
+.vs.good, .per.good { color: var(--green, #15803d); }
+.vs.bad, .per.bad { color: var(--red); }
+tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
+.trend-table td { white-space: nowrap; }

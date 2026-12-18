@@ -267,8 +267,8 @@ export function progressIntervals(backlog, outputOf = null) {
 }
 
 /** סיכום ביצוע מתאריך since (עדכונים שהסתיימו אחריו): לפי משרד ולפי תאריך עדכון. */
-export function progressSummary(intervals, since, workDays) {
-  const iv = intervals.filter(x => !since || x.to > since);
+export function progressSummary(intervals, since, workDays, until = null) {
+  const iv = intervals.filter(x => (!since || x.to > since) && (!until || x.from < until));
   const byKey = new Map(), byDate = new Map();
   for (const x of iv) {
     const k = byKey.get(x.key) || { key: x.key, kind: x.kind, office_id: x.office_id, done: 0, added: 0, stock: 0, est: false, from: x.from, to: x.to };
@@ -371,8 +371,9 @@ export function weekStart(day) { const d = parseDay(day); d.setDate(d.getDate() 
  * המשרד לאורך זמן: צילום הבסיס (האחרון עד since, או הראשון אחריו) ועד העכשווי,
  * כל צילום עם ממתינים, המתנה ממוצעת, הישן ביותר וישנים.
  */
-export function officeTimeline(backlog, kind, officeId, th, since) {
-  const hist = officeHistory(backlog, kind, officeId, th).slice().reverse(); // מהישן לחדש
+export function officeTimeline(backlog, kind, officeId, th, since, until = null) {
+  let hist = officeHistory(backlog, kind, officeId, th).slice().reverse(); // מהישן לחדש
+  if (until) hist = hist.filter(h => h.date <= until);
   if (!hist.length) return null;
   let start = 0;
   if (since) { const i = hist.findLastIndex(h => h.date <= since); start = i >= 0 ? i : 0; }
@@ -453,4 +454,61 @@ export function officeUrgency(row, deptAvg, prevSnaps = []) {
   if (up) reasons.push(`ההמתנה עולה: +${Math.round(trend)} יום לשבוע`);
   else if (down) reasons.push(`ההמתנה יורדת: ${Math.round(trend)} יום לשבוע`);
   return { level, score, reasons, avg, rel, trend, trendSince: since };
+}
+
+/* ---------- תפוקת עובדים: תקופה ומגמה ---------- */
+
+/**
+ * תקופה לתצוגה: { since (לא כולל), until (כולל), from (כולל) }.
+ * p: { mode: 'days', days } | { mode: 'month', ym } | { mode: 'range', from, to }.
+ */
+export function periodRange(p, today = todayStr()) {
+  if (p.mode === 'month' && p.ym) {
+    const first = p.ym + '-01';
+    const [y, m] = p.ym.split('-').map(Number);
+    const last = todayStr(new Date(y, m, 0));
+    return { since: addDaysStr(first, -1), from: first, until: last < today ? last : today };
+  }
+  if (p.mode === 'range' && (p.from || p.to)) {
+    const to = p.to && p.to < today ? p.to : today;
+    return { since: p.from ? addDaysStr(p.from, -1) : null, from: p.from || null, until: to };
+  }
+  if (!p.days) return { since: null, from: null, until: today };
+  const d = parseDay(today); d.setDate(d.getDate() - p.days);
+  const since = todayStr(d);
+  return { since, from: addDaysStr(since, 1), until: today };
+}
+
+/** ממוצע המחלקה ליום: סך כל הדוחות / סך ימי הדוחות של כל העובדים (וכך לפניות). */
+export function deptPerDay(rows) {
+  const r = rows.reduce((a, e) => ({ rep: a.rep + e.reports, repD: a.repD + e.repDays, inq: a.inq + e.inquiries, inqD: a.inqD + e.inqDays }), { rep: 0, repD: 0, inq: 0, inqD: 0 });
+  const r1 = x => Math.round(x * 10) / 10;
+  return { rep: r.repD ? r1(r.rep / r.repD) : null, inq: r.inqD ? r1(r.inq / r.inqD) : null };
+}
+
+/**
+ * מגמה: התקופה [from, until] מחולקת לשבועות (עד 62 יום) או לחודשים, עד 12 האחרונים.
+ * לכל חלק: ממוצע המחלקה ליום, ולכל עובד מ-ids: דוחות/פניות, ימים וממוצע ליום.
+ */
+export function employeeTrend(siteData, offices, from, until, ids) {
+  if (!siteData || !from || !until || from > until) return null;
+  const span = (parseDay(until) - parseDay(from)) / 864e5 + 1;
+  const unit = span <= 62 ? 'week' : 'month';
+  const buckets = [];
+  let cur = unit === 'week' ? weekStart(from) : from.slice(0, 7) + '-01';
+  while (cur <= until) {
+    let next;
+    if (unit === 'week') next = addDaysStr(cur, 7);
+    else { const [y, m] = cur.split('-').map(Number); next = todayStr(new Date(y, m, 1)); }
+    const bFrom = cur < from ? from : cur, bLast = addDaysStr(next, -1), bUntil = bLast > until ? until : bLast;
+    buckets.push({ key: cur, from: bFrom, until: bUntil, partial: bFrom !== cur || bUntil !== bLast });
+    cur = next;
+  }
+  const want = new Set(ids.map(String));
+  const out = buckets.slice(-12).map(b => {
+    const rows = employeeWork(siteData, offices, addDaysStr(b.from, -1), b.until);
+    const by = new Map(rows.filter(r => want.has(String(r.emp))).map(r => [String(r.emp), r]));
+    return { ...b, dept: deptPerDay(rows), by };
+  });
+  return { unit, buckets: out };
 }
