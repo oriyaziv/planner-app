@@ -260,3 +260,89 @@ export function mergeSiteHistory(a, b) {
     task_types: addMissing(newer.task_types, older.task_types),
   };
 }
+
+/* ---------- טבלת מעקב פנימית: שורה לכל עובד, תאריכים לרוחב, מתחת לכל תאריך עמודה לכל משרד ---------- */
+
+/** מתאים כותרת משרד מהטבלה (למשל „ע״ג- 12" או „כפר+מושבה -34") לעיר באתר: שם מלא, תחילת שם, או ראשי תיבות. */
+export function matchCityHeader(h, cities) {
+  const clean = norm(h).replace(/\s*[-–]\s*\d+\s*$/, '').replace(/^\s*\d+\s*[-–]\s*/, '').trim();
+  const strip = x => x.replace(/[׳״'"\s-]/g, '');
+  for (const part of clean.split('+').map(x => x.trim()).filter(Boolean)) {
+    for (const c of cities) if (norm(c.name) === part) return c;
+    for (const c of cities) if (norm(c.name).startsWith(part) || part.startsWith(norm(c.name))) return c;
+    if (/[׳״'"]/.test(part)) {
+      const ab = strip(part);
+      for (const c of cities) { const ini = norm(c.name).split(/[\s-]+/).map(w => w[0]).join(''); if (ini.length > 1 && ini === ab) return c; }
+    }
+  }
+  return null;
+}
+
+/** מתאים שם מקוצר („שרה כ") לעובד באתר: שם זהה, או עובד יחיד ששמו מתחיל כך (גם לפי כל מילה). */
+export function matchEmployeeName(short, employees) {
+  const n = norm(short);
+  if (!n) return null;
+  const exact = employees.filter(e => norm(e.name) === n);
+  if (exact.length === 1) return exact[0];
+  const words = n.split(' ');
+  const hits = employees.filter(e => { const w = norm(e.name).split(' '); return words.every((x, i) => w[i] && w[i].startsWith(x)); });
+  return hits.length === 1 ? hits[0] : null;
+}
+
+export function parseGridSheets(sheets, d, cellDay, nameMap = {}) {
+  for (const sh of sheets) {
+    const R = sh.rows;
+    for (let r = 0; r < Math.min(10, R.length - 2); r++) {
+      const row = R[r] || [];
+      const starts = [];
+      row.forEach((v, i) => { const day = v != null && v !== '' ? cellDay(v) : null; if (day) starts.push([i, day]); });
+      if (starts.length < 2) continue;
+      const hdr = R[r + 1] || [];
+      const nameCol = starts[0][0] - 1;
+      if (nameCol < 0) continue;
+      const cities = d.cities || [];
+      const colCity = new Map(), badCities = new Map();
+      for (const [j, [i0]] of starts.entries()) {
+        const end = starts[j + 1]?.[0] ?? hdr.length;
+        for (let i = i0; i < end; i++) {
+          const h = norm(hdr[i]);
+          if (!h || /נוכחות|שעות|הערות|סה.?כ/.test(h)) continue;
+          const c = matchCityHeader(h, cities);
+          if (c) colCity.set(i, c.id); else badCities.set(h, (badCities.get(h) || 0) + 1);
+        }
+      }
+      if (!colCity.size) continue;
+      const dayOf = new Map();
+      for (const [j, [i0, day]] of starts.entries()) { const end = starts[j + 1]?.[0] ?? hdr.length; for (let i = i0; i < end; i++) dayOf.set(i, day); }
+      const months = new Map(), formerNames = new Map(), matched = [];
+      let rowsRead = 0;
+      for (const row2 of R.slice(r + 2)) {
+        const name = norm(row2?.[nameCol]);
+        if (!name) break; // סוף הטבלה (מתחתיה יש לפעמים טבלאות עזר)
+        if (/^סה.?כ/.test(name)) break;
+        const mapped = nameMap[name] != null ? (d.employees || []).find(x => String(x.id) === String(nameMap[name])) : null;
+        const e = mapped || matchEmployeeName(name, d.employees || []);
+        let emp;
+        if (e) { emp = e.id; if (norm(e.name) !== name) matched.push([name, e.name]); }
+        else { emp = FORMER + name; }
+        let any = false;
+        for (const [i, city] of colCity) {
+          const q = Number(row2[i]);
+          if (!row2[i] || !isFinite(q) || q <= 0) continue;
+          const day = dayOf.get(i), ym = day.slice(0, 7);
+          if (!months.has(ym)) months.set(ym, []);
+          months.get(ym).push([day, emp, 'reports', city, q, null]);
+          rowsRead++; any = true;
+        }
+        if (!e && any) formerNames.set(name, (formerNames.get(name) || 0) + 1);
+      }
+      const sum = (list, kind) => list.filter(t => t[2] === kind).reduce((a, t) => a + (t[4] || 0), 0);
+      return {
+        sheet: sh.name, rowsRead, grid: true, matched,
+        months: [...months].sort().map(([ym, rows]) => ({ ym, rows, reports: sum(rows, 'reports'), inquiries: 0, days: new Set(rows.map(t => t[0])).size })),
+        formerNames: [...formerNames], badCities: [...badCities], otherTypes: [],
+      };
+    }
+  }
+  return null;
+}

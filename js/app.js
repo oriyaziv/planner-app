@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.10';
+const APP_VERSION = '0.9.11';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -211,7 +211,11 @@ function monthBreakdown(r) {
   const rep = r.kind === 'reports';
   const pool = r.cur.months || {}, tr = r.cur.treat || {};
   const t = r.th || th();
-  const rows = r.months.map(m => `<tr class="lvl-${L.levelFor(m.age, t)}"><th>${L.monthLabel(m.ym, !isDesktop())}</th>${rep ? `<td>${fmt(Number(pool[m.ym]) || 0)}</td><td>${fmt(Number(tr[m.ym]) || 0)}</td>` : ''}<td><b>${fmt(m.n)}</b></td><td class="lvl-text">${m.age} יום</td></tr>`).join('');
+  const B = olderYmOf(L.todayStr());
+  const oldM = r.months.filter(m => m.ym <= B), newM = r.months.filter(m => m.ym > B);
+  const sumBy = (o, list) => list.reduce((a, m) => a + (Number(o[m.ym]) || 0), 0);
+  const oldRow = oldM.length ? `<tr class="lvl-${L.levelFor(Math.min(...oldM.map(m => m.age)), t)}"><th>ישן יותר <span class="muted small">(עד ${L.monthLabel(B, true)})</span></th>${rep ? `<td>${fmt(sumBy(pool, oldM))}</td><td>${fmt(sumBy(tr, oldM))}</td>` : ''}<td><b>${fmt(oldM.reduce((a, m) => a + m.n, 0))}</b></td><td class="lvl-text">${Math.min(...oldM.map(m => m.age))}+ יום</td></tr>` : '';
+  const rows = oldRow + newM.map(m => `<tr class="lvl-${L.levelFor(m.age, t)}"><th>${L.monthLabel(m.ym, !isDesktop())}</th>${rep ? `<td>${fmt(Number(pool[m.ym]) || 0)}</td><td>${fmt(Number(tr[m.ym]) || 0)}</td>` : ''}<td><b>${fmt(m.n)}</b></td><td class="lvl-text">${m.age} יום</td></tr>`).join('');
   return `<div class="mbreak"><table class="mb-table">
     <thead><tr><th>חודש כניסה</th>${rep ? '<th>במאגר</th><th>בטיפול</th>' : ''}<th>${rep ? 'סה״כ' : 'פתוחות'}</th><th>גיל</th></tr></thead>
     <tbody>${rows}</tbody>
@@ -289,6 +293,31 @@ function legend() {
 
 /* ---------- הזנת עומס ---------- */
 
+// בהזנת העומס: החודש הנוכחי + 4 קודמים, וכל מה שלפני כן בעמודה אחת „ישן יותר" (נשמר תחת החודש הגבולי)
+const OLDER_BACK = 5;
+const olderYmOf = date => L.addMonths(date.slice(0, 7), -OLDER_BACK);
+/** מקפל את כל החודשים עד B (כולל) לחודש B. מחזיר את הכמויות המקופלות ואת הפירוט המקורי של הישנים. */
+function foldOlder(months, B) {
+  const out = {}, src = {};
+  let old = 0;
+  for (const [ym, n] of Object.entries(months || {})) {
+    if (ym <= B) { old += Number(n) || 0; if (Number(n)) src[ym] = Number(n); } else out[ym] = n;
+  }
+  if (old) out[B] = old;
+  return { out, src };
+}
+function foldDraft(d) {
+  const B = d.olderYm || olderYmOf(d.date);
+  d.olderYm = B;
+  d.olderSrc = d.olderSrc || { cells: {}, treat: {} };
+  for (const f of ['cells', 'treat']) for (const k of Object.keys(d[f] || {})) {
+    const a = foldOlder(d[f][k], B); d[f][k] = a.out;
+    if (!d.olderSrc[f][k] && Object.keys(a.src).length) d.olderSrc[f][k] = a.src;
+    if (d.orig[f]?.[k]) d.orig[f][k] = foldOlder(d.orig[f][k], B).out;
+  }
+  return d;
+}
+
 function newDraft() {
   const date = L.todayStr();
   const g = L.groupSnapshots(S.backlog);
@@ -302,12 +331,14 @@ function newDraft() {
     if (t.kind === 'reports') treat[k] = { ...(last?.treat || {}) };
   }
   const copy = x => JSON.parse(JSON.stringify(x));
-  return { date, cells, treat, orig: { cells: copy(cells), treat: copy(treat) }, extra: 0 };
+  return foldDraft({ date, cells, treat, orig: { cells: copy(cells), treat: copy(treat) }, extra: 0 });
 }
 
 function draftMonths() {
-  const cols = L.monthColumns(S.backlog, S.draft.date);
-  for (let i = 0; i < S.draft.extra; i++) cols.unshift(L.addMonths(cols[0], -1));
+  const B = S.draft.olderYm || olderYmOf(S.draft.date);
+  const cur = S.draft.date.slice(0, 7);
+  const cols = [];
+  for (let ym = B; ym <= cur; ym = L.addMonths(ym, 1)) cols.push(ym);
   return cols;
 }
 
@@ -338,13 +369,14 @@ function entryTable() {
       <thead><tr><th class="sticky">משרד</th>${months.map(ym => {
         const lvl = L.levelFor(L.monthAgeDays(ym, d.date), th());
         const [yy, mm] = ym.split('-');
+        if (ym === d.olderYm) return `<th class="m older lvl-${lvl}">ישן יותר<small class="from">עד סוף ${L.monthLabel(ym, true)}</small></th>`;
         return `<th class="m lvl-${lvl}">${L.monthLabel(ym, true)}<small class="from">מ-1.${Number(mm)}</small></th>`;
       }).join('')}<th class="tot">סה״כ</th></tr></thead>
       <tbody>${rows.map(r => `<tr class="${r.sep ? 'sep' : ''} ${r.first ? 'first' : 'sub'}"><th class="sticky">${r.name ? `<b>${esc(r.name)}</b> ` : ''}<span class="subl">${r.sub}</span>${r.first ? `<button class="mode-chip ${isCumRow(r.k) ? 'on' : ''}" data-act="row-cum" data-k="${esc(r.k)}" title="אופן ההזנה למשרד הזה. לחיצה מחליפה.">${isCumRow(r.k) ? 'מצטבר' : 'לפי חודש'}</button>` : ''}</th>${months.map(ym => cell(r.k, r.f, ym)).join('')}<td class="tot" data-tot="${r.f}|${r.k}">${fmt(rowTotal(r.k, r.f))}</td></tr>`).join('')}</tbody>
     </table>
   </div>
   <div class="entry-actions">
-    <button class="btn ghost sm" data-act="entry-more-months">＋ חודש מוקדם יותר</button>
+    <span class="muted small"><b>ישן יותר</b> = כל הדוחות מ-${L.monthLabel(d.olderYm)} ולפני כן, בעמודה אחת.</span>
     <span class="muted small">לכל משרד בוחרים אופן הזנה בכפתור שליד השם: <b>מצטבר</b> = רושמים כמה יש מ-1.12 ואילך, מ-1.11 ואילך וכן הלאה, והאפליקציה מחשבת את ההפרש לכל חודש (המספר הקטן מתחת). <b>לפי חודש</b> = רושמים כמה יש מכל חודש. המעבר לא מוחק נתונים.</span>
     <span class="muted small">המספרים הועתקו מהעדכון הקודם. מתקנים רק מה שהשתנה. „בטיפול" = כבר אצל עובד; „במאגר" = עוד לא נלקח.</span>
   </div>`;
@@ -370,7 +402,7 @@ function storeDraftNow() {
   const d = S.draft;
   if (!d) return;
   if (!draftChanges(d)) { localStorage.removeItem(DRAFT_KEY); return; }
-  localStorage.setItem(DRAFT_KEY, JSON.stringify({ saved_at: new Date().toISOString(), date: d.date, cells: d.cells, treat: d.treat, orig: d.orig, extra: d.extra }));
+  localStorage.setItem(DRAFT_KEY, JSON.stringify({ saved_at: new Date().toISOString(), date: d.date, cells: d.cells, treat: d.treat, orig: d.orig, olderYm: d.olderYm, olderSrc: d.olderSrc }));
 }
 function storeDraft() { clearTimeout(draftTimer); draftTimer = setTimeout(storeDraftNow, 300); }
 function dropStoredDraft() { clearTimeout(draftTimer); localStorage.removeItem(DRAFT_KEY); S.draftRestored = null; }
@@ -379,7 +411,7 @@ function startDraft() {
   try {
     const x = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
     if (x && x.cells && x.orig) {
-      const d = { date: x.date || L.todayStr(), cells: x.cells, treat: x.treat || {}, orig: x.orig, extra: x.extra || 0 };
+      const d = foldDraft({ date: x.date || L.todayStr(), cells: x.cells, treat: x.treat || {}, orig: x.orig, extra: 0, olderYm: x.olderYm, olderSrc: x.olderSrc });
       if (draftChanges(d)) { S.draftRestored = x.saved_at; return d; }
     }
   } catch { /* טיוטה פגומה: מתעלמים */ }
@@ -530,8 +562,18 @@ async function saveDraft() {
     const [kind, oid] = k.split('|');
     const office_id = oid === 'all' ? null : oid;
     const clean = o => { const c = {}; for (const [ym, n] of Object.entries(o || {})) if (Number(n) > 0) c[ym] = Number(n); return c; };
-    const rec = { id: L.backlogId(kind, office_id, d.date), date: d.date, kind, office_id, months: clean(months), updated_at: now };
-    if (kind === 'reports') rec.treat = clean(d.treat[k]);
+    // „ישן יותר" שלא השתנה: שומרים את הפירוט המקורי לפי חודש (כדי שחישוב זמן ההמתנה יישאר מדויק)
+    const unfold = (f, m) => {
+      const B = d.olderYm, src = d.olderSrc?.[f]?.[k];
+      const c = clean(m);
+      if (!B || !src) return c;
+      const srcTot = Object.values(src).reduce((a, b) => a + b, 0);
+      if ((c[B] || 0) !== srcTot) return c;
+      delete c[B];
+      return { ...src, ...c };
+    };
+    const rec = { id: L.backlogId(kind, office_id, d.date), date: d.date, kind, office_id, months: unfold('cells', months), updated_at: now };
+    if (kind === 'reports') rec.treat = unfold('treat', d.treat[k]);
     recs.push(rec);
   }
   // מה השתנה בכל שורה, ומה מוחלף (שמירה נוספת באותו יום): הכול נרשם ביומן
@@ -1280,22 +1322,32 @@ async function importSite(d, fileName) {
   };
 }
 
+/** שמות מקוצרים מטבלת המעקב שהמשתמש התאים ידנית לעובד באתר (נשמר במכשיר). */
+const nameMap = () => { try { return JSON.parse(localStorage.getItem('planner.name_map') || '{}'); } catch { return {}; } };
+
 /** קובץ התפוקה החודשי של האתר (output_YYYY-MM.xlsx): תצוגה מקדימה ושמירה. */
 async function importOutputXlsx(f) {
   if (!S.site) return toast('קודם טוענים את קובץ »ייצוא לתכנון« מהאתר: ממנו האפליקציה יודעת מי העובדים והמשרדים', 'err');
   let parsed;
-  try { parsed = SITE.parseOutputSheets(await XL.readXlsx(await f.arrayBuffer()), S.site.data, XL.cellDay); }
+  try {
+    const sheets = await XL.readXlsx(await f.arrayBuffer());
+    parsed = SITE.parseOutputSheets(sheets, S.site.data, XL.cellDay);
+    if (!parsed || !parsed.months.length) parsed = SITE.parseGridSheets(sheets, S.site.data, XL.cellDay, nameMap()) || parsed;
+  }
   catch (e) { console.warn(e); return toast('לא הצלחתי לקרוא את קובץ האקסל', 'err'); }
-  if (!parsed || !parsed.months.length) return toast('לא מצאתי בקובץ גיליון עם העמודות תאריך / עובד / סוג / עיר / כמות. זה קובץ התפוקה החודשי מהאתר (output_חודש.xlsx)?', 'err');
+  if (!parsed || !parsed.months.length) return toast('לא זיהיתי את מבנה הקובץ. אפשר לטעון את קובץ התפוקה החודשי מהאתר (output_חודש.xlsx), או טבלת מעקב: שורה לכל עובד, תאריכים בשורה העליונה, ומתחת לכל תאריך עמודה לכל משרד.', 'err');
   const exists = parsed.months.filter(m => S.outputs.some(o => o.id === m.ym));
   const bad = parsed.badCities.map(([n, c]) => `עיר „${n}" (${c} שורות)`);
   const former = parsed.formerNames;
   const dlg = openDialog(`
     <h2>טעינת תפוקה מאקסל</h2>
-    <p class="small">${esc(f.name)} · גיליון „${esc(parsed.sheet)}" · ${fmt(parsed.rowsRead)} שורות</p>
+    <p class="small">${esc(f.name)} · גיליון „${esc(parsed.sheet)}" · ${fmt(parsed.rowsRead)} שורות${parsed.grid ? ' · <b>טבלת מעקב</b> (דוחות בלבד)' : ''}</p>
+    ${parsed.matched?.length ? `<details class="small"><summary>${parsed.matched.length} שמות מקוצרים הותאמו לעובדים באתר – כדאי לעבור</summary>${parsed.matched.map(([a, b]) => `${esc(a)} ← ${esc(b)}`).join('<br>')}</details>` : ''}
     <table class="team-table"><thead><tr><th>חודש</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
       <tbody>${parsed.months.map(m => `<tr><th>${L.monthLabel(m.ym)}<div class="muted small">${(() => { const ds = m.rows.map(t => t[0]).sort(); return ds.length ? `${shortDay(ds[0])}–${shortDay(ds[ds.length - 1])}` : ''; })()}</div></th><td>${m.days}</td><td>${fmt(m.reports)}</td><td>${fmt(m.inquiries)}</td></tr>`).join('')}</tbody></table>
-    ${former.length ? `<div class="banner small"><div><b>עובדים שלא נמצאו באתר (${former.length})</b> – כנראה עזבו. התפוקה שלהם תיטען כ„עובד לשעבר": נספרת בסיכומים ובממוצעים, ולא נכנסת לשיבוץ ולתחזית. אם זה עובד נוכחי ששמו כתוב אחרת, כדאי לתקן את השם באקסל.<br><b>${former.map(([n, c]) => `${esc(n)} <span class="muted">(${c} שורות)</span>`).join(' · ')}</b></div></div>` : ''}
+    ${former.length && parsed.grid ? `<div class="banner small"><div><b>שמות שלא זוהו (${former.length})</b>: בוחרים מי זה, או משאירים „עובד לשעבר" (נספר בסיכומים ובממוצעים, לא בשיבוץ). הבחירה נשמרת לקבצים הבאים.
+      <table class="map-table">${former.map(([n, c]) => { const w = n.split(' ')[0]; const emps = [...S.site.data.employees].filter(e => !e.former).sort((a, b) => (b.name.startsWith(w) ? 1 : 0) - (a.name.startsWith(w) ? 1 : 0) || a.name.localeCompare(b.name, 'he')); return `<tr><th>${esc(n)} <span class="muted">(${c})</span></th><td><select data-map="${esc(n)}"><option value="">עובד לשעבר</option>${emps.map(e => `<option value="${esc(String(e.id))}">${esc(e.name)}${e.active ? '' : ' (לא פעיל)'}</option>`).join('')}</select></td></tr>`; }).join('')}</table></div></div>`
+    : former.length ? `<div class="banner small"><div><b>עובדים שלא נמצאו באתר (${former.length})</b> – כנראה עזבו. התפוקה שלהם תיטען כ„עובד לשעבר": נספרת בסיכומים ובממוצעים, ולא נכנסת לשיבוץ ולתחזית. אם זה עובד נוכחי ששמו כתוב אחרת, כדאי לתקן את השם באקסל.<br><b>${former.map(([n, c]) => `${esc(n)} <span class="muted">(${c} שורות)</span>`).join(' · ')}</b></div></div>` : ''}
     ${bad.length ? `<p class="banner warn small">משרדים שלא הותאמו לנתוני האתר, והשורות שלהם לא ייטענו: ${esc(bad.join(' · '))}</p>` : ''}
     ${!former.length && !bad.length ? '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>' : ''}
     ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))}: חלק כבר נטען מקובץ קודם. הימים שבקובץ הזה יוחלפו, ושאר הימים של החודש יישמרו.</p>` : ''}
@@ -1303,6 +1355,17 @@ async function importOutputXlsx(f) {
     <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
   dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
   dlg.querySelector('[data-ok]').onclick = async () => {
+    // שמות שהותאמו ידנית: מחליפים את המזהה בשורות ושומרים את ההתאמה לפעם הבאה
+    const picks = [...dlg.querySelectorAll('select[data-map]')].filter(x => x.value);
+    if (picks.length) {
+      const nm = nameMap();
+      for (const x of picks) {
+        nm[x.dataset.map] = x.value;
+        const from = SITE.FORMER + x.dataset.map, to = S.site.data.employees.find(e => String(e.id) === x.value)?.id ?? x.value;
+        for (const m of parsed.months) for (const t of m.rows) if (t[1] === from) t[1] = to;
+      }
+      localStorage.setItem('planner.name_map', JSON.stringify(nm));
+    }
     // חודש שכבר נטען (למשל מקובץ שמתחיל ב-21 לחודש): רק הימים שבקובץ החדש מוחלפים, שאר החודש נשמר
     await db.putMany('output_import', parsed.months.map(m => {
       const old = S.outputs.find(o => o.id === m.ym);
@@ -1432,7 +1495,6 @@ async function onAct(act, el) {
     case 'hist-all': { const k = el.dataset.key; S.histAll.has(k) ? S.histAll.delete(k) : S.histAll.add(k); render(); break; }
     case 'card-toggle': { if (el.tagName === 'ARTICLE' && window.event?.target?.closest?.('.mbreak, .mhist')) break; const k = el.dataset.key; S.openCards.has(k) ? S.openCards.delete(k) : S.openCards.add(k); render(); break; }
     case 'entry-save': await saveDraft(); break;
-    case 'entry-more-months': S.draft.extra++; S.draft.cum = null; redrawEntryTable(); break;
     case 'row-cum': {
       const k = el.dataset.k;
       // שגיאות בשורות של המשרד הזה נמחקות (החודש השגוי פשוט לא נשמר); הכמויות לפי חודש נשארות כמו שהן

@@ -401,3 +401,6 @@ tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .sub-h-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
 .hrs-table input { width: 6.5rem; }
 .emp-table .rate { background: color-mix(in srgb, var(--primary) 6%, transparent); }
+.map-table { margin-top: .4rem; border-collapse: collapse; }
+.map-table th { text-align: start; padding: .2rem .4rem; font-weight: 600; }
+.map-table select { max-width: 12rem; }
