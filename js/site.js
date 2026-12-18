@@ -156,6 +156,9 @@ export function outputByMonth(d) {
 
 /* ---------- קובץ התפוקה החודשי של האתר (output_YYYY-MM.xlsx, גיליון „פירוט יומי") ---------- */
 
+export const FORMER = 'x:';
+export const isFormer = id => typeof id === 'string' && id.startsWith(FORMER);
+
 const norm = s => String(s ?? '').replace(/[׳'`’]/g, '׳').replace(/[״"”]/g, '״').replace(/\s+/g, ' ').trim();
 
 /**
@@ -176,15 +179,16 @@ export function parseOutputSheets(sheets, d, cellDay) {
   const empBy = new Map(d.employees.map(e => [norm(e.name), e.id]));
   const cityBy = new Map((d.cities || []).map(c => [norm(c.name), c.id]));
   const typeBy = new Map((d.task_types || []).map(t => [norm(t.name), t.id]));
-  const months = new Map(), badNames = new Map(), badCities = new Map(), otherTypes = new Set();
+  const months = new Map(), formerNames = new Map(), badCities = new Map(), otherTypes = new Set();
   let rowsRead = 0;
   for (const r of sheet.rows.slice(col.row + 1)) {
     const day = cellDay(r?.[col.day]);
     const name = norm(r?.[col.emp]);
     if (!day || !name) continue;
     rowsRead++;
-    const emp = empBy.get(name);
-    if (emp == null) { badNames.set(name, (badNames.get(name) || 0) + 1); continue; }
+    // עובד שלא קיים באתר (בדרך כלל: עזב) נשמר כ„עובד לשעבר" עם מזהה לפי השם, כדי שהתפוקה שלו תיספר
+    let emp = empBy.get(name);
+    if (emp == null) { emp = FORMER + name; formerNames.set(name, (formerNames.get(name) || 0) + 1); }
     const k = norm(r[col.kind]);
     const kind = k === 'דוחות' ? 'reports' : k === 'פניות' ? 'inquiries' : 'custom';
     let city = null;
@@ -204,7 +208,7 @@ export function parseOutputSheets(sheets, d, cellDay) {
   return {
     sheet: sheet.name, rowsRead,
     months: [...months].sort().map(([ym, rows]) => ({ ym, rows, reports: sum(rows, 'reports'), inquiries: sum(rows, 'inquiries'), days: new Set(rows.map(t => t[0])).size })),
-    badNames: [...badNames], badCities: [...badCities], otherTypes: [...otherTypes],
+    formerNames: [...formerNames], badCities: [...badCities], otherTypes: [...otherTypes],
   };
 }
 
@@ -217,7 +221,11 @@ export function mergeOutput(d, imports) {
   if (!live.length) return d;
   const rows = live.flatMap(x => x.rows);
   const keys = new Set(rows.map(t => t[0] + '|' + t[1]));
-  const tasks = [...(d.tasks || []).filter(t => !keys.has(t[0] + '|' + t[1])), ...rows].sort((a, b) => a[0].localeCompare(b[0]) || a[1] - b[1]);
+  const tasks = [...(d.tasks || []).filter(t => !keys.has(t[0] + '|' + t[1])), ...rows].sort((a, b) => a[0].localeCompare(b[0]) || String(a[1]).localeCompare(String(b[1]), 'en', { numeric: true }));
   const from = rows.reduce((m, t) => t[0] < m ? t[0] : m, d.range?.from || '9999');
-  return { ...d, tasks, range: { ...d.range, from } };
+  // עובדים לשעבר (מהאקסל בלבד): לא פעילים, כך שלא נכנסים לשיבוץ ולתחזית, אבל נספרים בתפוקה ובממוצעים
+  const known = new Set(d.employees.map(e => String(e.id)));
+  const former = [...new Set(rows.map(t => t[1]).filter(id => isFormer(id) && !known.has(id)))]
+    .map(id => ({ id, name: id.slice(FORMER.length), active: false, former: true }));
+  return { ...d, tasks, range: { ...d.range, from }, employees: former.length ? [...d.employees, ...former] : d.employees };
 }

@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.5';
+const APP_VERSION = '0.9.6';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -849,7 +849,7 @@ function progressView() {
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
   const empRows = shown.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
-    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}</td><td>${cell(e.reports, e.repPerDay, dept.rep)}</td><td>${cell(e.inquiries, e.inqPerDay, dept.inq)}</td></tr>
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}</td><td>${cell(e.reports, e.repPerDay, dept.rep)}</td><td>${cell(e.inquiries, e.inqPerDay, dept.inq)}</td></tr>
     ${open ? `<tr class="hdet"><td colspan="4">
       ${e.byOffice.length ? `<table class="mb-table"><thead><tr><th>משרד</th><th>דוחות</th><th>ימים</th><th>ליום</th></tr></thead><tbody>${e.byOffice.map(o => `<tr><th>${esc(o.name)}</th><td><b>${fmt(o.qty)}</b></td><td>${o.days}</td><td>${fmt1(o.perDay)}</td></tr>`).join('')}</tbody></table>` : ''}
       ${e.other.length ? `<div class="small" style="margin:.4rem 0">פעילויות אחרות: ${e.other.map(o => `${esc(o.name)} (${o.days} ${o.days === 1 ? 'יום' : 'ימים'})`).join(' · ')}</div>` : ''}
@@ -869,7 +869,7 @@ function progressView() {
     .sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || a.name.localeCompare(b.name, 'he', { numeric: true })).slice(0, 12) : [];
   const picker = !data ? '' : `<div class="emp-pick">
     <input id="prog-q" type="search" placeholder="🔍 חיפוש עובד לסימון…" value="${esc(S.progQ)}" autocomplete="off" aria-label="חיפוש עובד">
-    ${matches.length ? `<div class="chips">${matches.map(e => `<button class="chip" data-act="prog-emp" data-id="${esc(String(e.id))}">＋ ${esc(e.name)}${e.active ? '' : ' <span class="muted small">(לא פעיל)</span>'}</button>`).join('')}</div>` : q ? '<div class="muted small">לא נמצא עובד בשם הזה</div>' : ''}
+    ${matches.length ? `<div class="chips">${matches.map(e => `<button class="chip" data-act="prog-emp" data-id="${esc(String(e.id))}">＋ ${esc(e.name)}${e.active ? '' : ` <span class="muted small">(${e.former ? 'לשעבר' : 'לא פעיל'})</span>`}</button>`).join('')}</div>` : q ? '<div class="muted small">לא נמצא עובד בשם הזה</div>' : ''}
     ${sel.size ? `<div class="chips">${[...sel].map(id => `<button class="chip on" data-act="prog-emp" data-id="${esc(id)}" title="הסרה מהבחירה">${esc(empName.get(id) || 'עובד ' + id)} ✕</button>`).join('')}<button class="chip" data-act="prog-emp-clear">כל העובדים</button></div>`
       : '<div class="muted small" style="margin-top:.3rem">מוצגים כל העובדים. מחפשים ומסמנים עובד אחד או כמה כדי לראות רק אותם, ואת המגמה שלהם לאורך זמן.</div>'}
   </div>`;
@@ -1213,13 +1213,16 @@ async function importOutputXlsx(f) {
   catch (e) { console.warn(e); return toast('לא הצלחתי לקרוא את קובץ האקסל', 'err'); }
   if (!parsed || !parsed.months.length) return toast('לא מצאתי בקובץ גיליון עם העמודות תאריך / עובד / סוג / עיר / כמות. זה קובץ התפוקה החודשי מהאתר (output_חודש.xlsx)?', 'err');
   const exists = parsed.months.filter(m => S.outputs.some(o => o.id === m.ym));
-  const bad = [...parsed.badNames.map(([n, c]) => `עובד „${n}" (${c} שורות)`), ...parsed.badCities.map(([n, c]) => `עיר „${n}" (${c} שורות)`)];
+  const bad = parsed.badCities.map(([n, c]) => `עיר „${n}" (${c} שורות)`);
+  const former = parsed.formerNames;
   const dlg = openDialog(`
     <h2>טעינת תפוקה מאקסל</h2>
     <p class="small">${esc(f.name)} · גיליון „${esc(parsed.sheet)}" · ${fmt(parsed.rowsRead)} שורות</p>
     <table class="team-table"><thead><tr><th>חודש</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
       <tbody>${parsed.months.map(m => `<tr><th>${L.monthLabel(m.ym)}</th><td>${m.days}</td><td>${fmt(m.reports)}</td><td>${fmt(m.inquiries)}</td></tr>`).join('')}</tbody></table>
-    ${bad.length ? `<p class="banner warn small">לא הותאמו לנתוני האתר ולכן לא ייטענו: ${esc(bad.join(' · '))}</p>` : '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>'}
+    ${former.length ? `<div class="banner small"><div><b>עובדים שלא נמצאו באתר (${former.length})</b> – כנראה עזבו. התפוקה שלהם תיטען כ„עובד לשעבר": נספרת בסיכומים ובממוצעים, ולא נכנסת לשיבוץ ולתחזית. אם זה עובד נוכחי ששמו כתוב אחרת, כדאי לתקן את השם באקסל.<br><b>${former.map(([n, c]) => `${esc(n)} <span class="muted">(${c} שורות)</span>`).join(' · ')}</b></div></div>` : ''}
+    ${bad.length ? `<p class="banner warn small">משרדים שלא הותאמו לנתוני האתר, והשורות שלהם לא ייטענו: ${esc(bad.join(' · '))}</p>` : ''}
+    ${!former.length && !bad.length ? '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>' : ''}
     ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))} כבר נטען מאקסל קודם, ויוחלף.</p>` : ''}
     <p class="small muted">לכל עובד ויום שבקובץ, הנתונים מהקובץ מחליפים את מה שהגיע מהאתר, כך ששום יום לא נספר פעמיים. אפשר להסיר את הקובץ אחר כך ב„עוד".</p>
     <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
@@ -1228,7 +1231,7 @@ async function importOutputXlsx(f) {
     await db.putMany('output_import', parsed.months.map(m => ({ id: m.ym, file: f.name, rows: m.rows, reports: m.reports, inquiries: m.inquiries, updated_at: db.nowIso() })));
     await loadAll();
     dlg.close();
-    await logAct('output', `נטענה תפוקה מאקסל (${f.name}): ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, { details: parsed.months.map(m => `${L.monthLabel(m.ym)}: ${fmt(m.reports)} דוחות, ${fmt(m.inquiries)} פניות`) });
+    await logAct('output', `נטענה תפוקה מאקסל (${f.name}): ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, { details: [...parsed.months.map(m => `${L.monthLabel(m.ym)}: ${fmt(m.reports)} דוחות, ${fmt(m.inquiries)} פניות`), ...(former.length ? [`עובדים לשעבר: ${former.map(([n]) => n).join(', ')}`] : [])] });
     toast(`נטענה תפוקה: ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, 'ok');
     render();
   };
