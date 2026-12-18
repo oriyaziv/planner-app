@@ -5,9 +5,11 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import * as BX from './backlog-xlsx.js';
+import { writeXlsx } from './xlsx-write.js';
+import { buildOutputSheets } from './output-export.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.14';
+const APP_VERSION = '0.9.15';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -1084,7 +1086,7 @@ function progressView() {
   <div class="muted small">${from ? `מ-${L.dayLabel(from)}` : 'כל הנתונים'} עד ${until === today ? 'היום' : L.dayLabel(until)}${outUntil && outUntil < until ? ` · תפוקה נטענה עד ${L.dayLabel(outUntil)}` : ''}</div>
   ${coverage}
   ${tiles}
-  <div class="sub-h-row"><h3 class="sub-h">מה עשו העובדים</h3>${data ? `<button class="btn sm" data-act="hours-open">⏱ שעות עבודה</button>` : ''}</div>
+  <div class="sub-h-row"><h3 class="sub-h">מה עשו העובדים</h3>${data ? `<span><button class="btn sm" data-act="out-xlsx" title="התקופה והעובדים שנבחרו למעלה">⬇ ייצוא לאקסל</button> <button class="btn sm" data-act="hours-open">⏱ שעות עבודה</button></span>` : ''}</div>
   ${data && !anyHours ? '<div class="muted small">כדי לראות ממוצע לשעה: „⏱ שעות עבודה" ומזינים כמה שעות כל עובד עבד בפועל בחודש.</div>' : ''}
   ${picker}
   ${empSection}
@@ -1216,6 +1218,22 @@ async function shareOrDownload(name, text, type) {
   }
   download(name, text, type);
   toast('הקובץ ירד', 'ok');
+}
+
+/** ייצוא התפוקה לאקסל: התקופה והעובדים שנבחרו בלשונית ההיסטוריה. */
+async function exportOutputXlsx() {
+  const data = S.site?.data;
+  if (!data) return toast('עדיין לא נטען קובץ מהאתר', 'err');
+  const per = S.progPer, today = L.todayStr();
+  const { since, until } = L.periodRange(per, today);
+  const periodLabel = per.mode === 'month' ? L.monthLabel(per.ym) : per.mode === 'range' ? 'טווח תאריכים' : (PERIODS.find(p => p[0] === per.days)?.[1] || '');
+  const sheets = buildOutputSheets({ siteData: data, offices: S.offices, hours: S.hours, since, until, ids: S.progEmps, periodLabel, today });
+  if (!sheets) return toast('אין תפוקה בתקופה שנבחרה', 'err');
+  try {
+    const bytes = await writeXlsx(sheets);
+    const name = `planner_output_${since ? L.addDaysStr(since, 1) : 'all'}_${until}.xlsx`;
+    await shareOrDownload(name, new Blob([bytes]), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  } catch (e) { console.error(e); toast('הייצוא נכשל', 'err'); }
 }
 
 const report = () => X.buildReport(activeOffices(), S.backlog, th());
@@ -1559,6 +1577,7 @@ async function onAct(act, el) {
     case 'prog-range': { const r = L.periodRange(S.progPer); S.progPer = { mode: 'range', from: r.from || '', to: r.until }; render(); break; }
     case 'prog-emp': { const id = el.dataset.id; S.progEmps.has(id) ? S.progEmps.delete(id) : S.progEmps.add(id); S.progQ = ''; pref('prog_emps', JSON.stringify([...S.progEmps])); render(); break; }
     case 'hours-open': hoursDialog(); break;
+    case 'out-xlsx': exportOutputXlsx(); break;
     case 'prog-emp-clear': S.progEmps.clear(); pref('prog_emps', '[]'); render(); break;
     case 'prog-toggle': { const k = el.dataset.key; S.progOpen.has(k) ? S.progOpen.delete(k) : S.progOpen.add(k); render(); break; }
     case 'hist-toggle': { const k = el.dataset.key; S.openHist.has(k) ? S.openHist.delete(k) : S.openHist.add(k); render(); break; }

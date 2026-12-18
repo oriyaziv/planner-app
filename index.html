@@ -24,7 +24,7 @@
   window.addEventListener('unhandledrejection', function (e) { errs.push(String(e.reason && (e.reason.message || e.reason))); });
   var t0 = Date.now();
   window.__plannerDiag = function () {
-    return ['גרסה: 0.9.14', 'שלב: ' + (window.__plannerStep || 'לא התחיל (קוד לא נטען)'), 'מסד: ' + (window.__plannerDbStep || '-') + ' v' + (window.__plannerDbVersion || '?') + (window.__plannerSide ? ' +extra' : '') + (window.__plannerBlocked ? ' BLOCKED' : '') + (window.__plannerProbe ? ' probe:' + window.__plannerProbe : ''),
+    return ['גרסה: 0.9.15', 'שלב: ' + (window.__plannerStep || 'לא התחיל (קוד לא נטען)'), 'מסד: ' + (window.__plannerDbStep || '-') + ' v' + (window.__plannerDbVersion || '?') + (window.__plannerSide ? ' +extra' : '') + (window.__plannerBlocked ? ' BLOCKED' : '') + (window.__plannerProbe ? ' probe:' + window.__plannerProbe : ''),
       'SW: ' + (navigator.serviceWorker ? (navigator.serviceWorker.controller ? 'פעיל' : 'לא שולט') : 'אין'), 'זמן: ' + Math.round((Date.now() - t0) / 1000) + 's', navigator.userAgent].concat(errs).join('\n');
   };
   window.__plannerRescue = function (why) {
