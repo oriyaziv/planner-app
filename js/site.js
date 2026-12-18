@@ -229,3 +229,12 @@ export function mergeOutput(d, imports) {
     .map(id => ({ id, name: id.slice(FORMER.length), active: false, former: true }));
   return { ...d, tasks, range: { ...d.range, from }, employees: former.length ? [...d.employees, ...former] : d.employees };
 }
+
+/** שורות חודש שכבר נטען + שורות מקובץ חדש: הימים שבקובץ החדש מחליפים, שאר הימים נשמרים. */
+export function mergeMonthRows(oldRows, newRows) {
+  const days = new Set(newRows.map(t => t[0]));
+  const rows = [...(oldRows || []).filter(t => !days.has(t[0])), ...newRows].sort((a, b) => a[0].localeCompare(b[0]));
+  const sum = kind => rows.filter(t => t[2] === kind).reduce((a, t) => a + (t[4] || 0), 0);
+  const ds = rows.map(t => t[0]);
+  return { rows, reports: sum('reports'), inquiries: sum('inquiries'), first: ds[0] || null, last: ds[ds.length - 1] || null, days: new Set(ds).size };
+}

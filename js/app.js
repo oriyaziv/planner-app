@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.8';
+const APP_VERSION = '0.9.9';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -665,7 +665,7 @@ function autoBackupView() {
 
 function outputsList() {
   if (!S.outputs.length) return '';
-  return `<h3>תפוקה שנטענה מאקסל</h3><ul class="office-list">${[...S.outputs].sort((a, b) => b.id.localeCompare(a.id)).map(o => `<li><span>${L.monthLabel(o.id)} · ${fmt(o.rows.length)} שורות · ${fmt(o.reports)} דוחות · ${fmt(o.inquiries)} פניות <span class="muted small">${esc(o.file || '')}</span></span>
+  return `<h3>תפוקה שנטענה מאקסל</h3><ul class="office-list">${[...S.outputs].sort((a, b) => b.id.localeCompare(a.id)).map(o => `<li><span>${L.monthLabel(o.id)}${(() => { const ds = o.rows.map(t => t[0]).sort(); return ds.length ? ` <b>(${shortDay(ds[0])}–${shortDay(ds[ds.length - 1])})</b>` : ''; })()} · ${fmt(o.rows.length)} שורות · ${fmt(o.reports)} דוחות · ${fmt(o.inquiries)} פניות <span class="muted small">${esc(o.file || '')}</span></span>
     <button class="btn sm ghost" data-act="output-del" data-id="${esc(o.id)}">הסרה</button></li>`).join('')}</ul>`;
 }
 
@@ -914,7 +914,7 @@ function progressView() {
   const cell = (n, perDay, avg, perHour = null, avgH = null) => n ? `<b>${fmt(n)}</b>${perDay != null ? `<div class="per">${fmt1(perDay)} ליום</div>` : ''}${vs(perDay, avg)}${perHour != null ? `<div class="per hr">⏱ ${fmt2(perHour)} לשעה${vsH(perHour, avgH)}</div>` : ''}` : '<span class="muted">—</span>';
   const hrsOf = id => hourly.get(String(id));
   const cnt = n => n ? `<b>${fmt(n)}</b>` : '<span class="muted">—</span>';
-  const hrsCell = e => { const o = hrsOf(e.emp); if (!o) return ''; return `${o.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}${o.missing.length ? `<div class="per warn-t" title="חסרות שעות ל: ${o.missing.map(m => L.monthLabel(m)).join(', ')}">חסרות שעות: ${o.missing.map(m => L.monthLabel(m, true)).join(', ')}</div>` : ''}`; };
+  const hrsCell = e => { const o = hrsOf(e.emp); if (!o) return ''; return `${o.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}`; };
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
   const empRows = shown.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
@@ -1289,16 +1289,22 @@ async function importOutputXlsx(f) {
     <h2>טעינת תפוקה מאקסל</h2>
     <p class="small">${esc(f.name)} · גיליון „${esc(parsed.sheet)}" · ${fmt(parsed.rowsRead)} שורות</p>
     <table class="team-table"><thead><tr><th>חודש</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
-      <tbody>${parsed.months.map(m => `<tr><th>${L.monthLabel(m.ym)}</th><td>${m.days}</td><td>${fmt(m.reports)}</td><td>${fmt(m.inquiries)}</td></tr>`).join('')}</tbody></table>
+      <tbody>${parsed.months.map(m => `<tr><th>${L.monthLabel(m.ym)}<div class="muted small">${(() => { const ds = m.rows.map(t => t[0]).sort(); return ds.length ? `${shortDay(ds[0])}–${shortDay(ds[ds.length - 1])}` : ''; })()}</div></th><td>${m.days}</td><td>${fmt(m.reports)}</td><td>${fmt(m.inquiries)}</td></tr>`).join('')}</tbody></table>
     ${former.length ? `<div class="banner small"><div><b>עובדים שלא נמצאו באתר (${former.length})</b> – כנראה עזבו. התפוקה שלהם תיטען כ„עובד לשעבר": נספרת בסיכומים ובממוצעים, ולא נכנסת לשיבוץ ולתחזית. אם זה עובד נוכחי ששמו כתוב אחרת, כדאי לתקן את השם באקסל.<br><b>${former.map(([n, c]) => `${esc(n)} <span class="muted">(${c} שורות)</span>`).join(' · ')}</b></div></div>` : ''}
     ${bad.length ? `<p class="banner warn small">משרדים שלא הותאמו לנתוני האתר, והשורות שלהם לא ייטענו: ${esc(bad.join(' · '))}</p>` : ''}
     ${!former.length && !bad.length ? '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>' : ''}
-    ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))} כבר נטען מאקסל קודם, ויוחלף.</p>` : ''}
+    ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))}: חלק כבר נטען מקובץ קודם. הימים שבקובץ הזה יוחלפו, ושאר הימים של החודש יישמרו.</p>` : ''}
     <p class="small muted">לכל עובד ויום שבקובץ, הנתונים מהקובץ מחליפים את מה שהגיע מהאתר, כך ששום יום לא נספר פעמיים. אפשר להסיר את הקובץ אחר כך ב„עוד".</p>
     <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
   dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
   dlg.querySelector('[data-ok]').onclick = async () => {
-    await db.putMany('output_import', parsed.months.map(m => ({ id: m.ym, file: f.name, rows: m.rows, reports: m.reports, inquiries: m.inquiries, updated_at: db.nowIso() })));
+    // חודש שכבר נטען (למשל מקובץ שמתחיל ב-21 לחודש): רק הימים שבקובץ החדש מוחלפים, שאר החודש נשמר
+    await db.putMany('output_import', parsed.months.map(m => {
+      const old = S.outputs.find(o => o.id === m.ym);
+      const x = SITE.mergeMonthRows(old?.rows, m.rows);
+      const files = [...new Set([...(old?.file ? old.file.split(' + ') : []), f.name])].join(' + ');
+      return { id: m.ym, file: files, rows: x.rows, reports: x.reports, inquiries: x.inquiries, updated_at: db.nowIso() };
+    }));
     await loadAll();
     dlg.close();
     await logAct('output', `נטענה תפוקה מאקסל (${f.name}): ${parsed.months.map(m => L.monthLabel(m.ym)).join(', ')}`, { details: [...parsed.months.map(m => `${L.monthLabel(m.ym)}: ${fmt(m.reports)} דוחות, ${fmt(m.inquiries)} פניות`), ...(former.length ? [`עובדים לשעבר: ${former.map(([n]) => n).join(', ')}`] : [])] });
