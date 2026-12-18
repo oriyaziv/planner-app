@@ -7,9 +7,10 @@ import * as XL from './xlsx.js';
 import * as BX from './backlog-xlsx.js';
 import { writeXlsx } from './xlsx-write.js';
 import { buildOutputSheets } from './output-export.js';
+import { buildBacklogSheets } from './backlog-export.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.15';
+const APP_VERSION = '0.9.16';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -659,7 +660,7 @@ function exportPanel() {
     <h2>ייצוא נתונים למצגת</h2>
     <p class="muted small">הנתונים העדכניים, השינוי מהעדכון הקודם והמגמה לאורך זמן. הקובץ נשמר במכשיר, ואתה בוחר לאן להעביר אותו.</p>
     <div class="export-grid">
-      <button class="btn" data-act="export-csv" ${has ? '' : 'disabled'}><b>📊 טבלה לאקסל</b><small>CSV: אקסל, Google Sheets, PowerPoint</small></button>
+      <button class="btn" data-act="export-xlsx" ${has ? '' : 'disabled'}><b>📊 קובץ אקסל</b><small>מצב נוכחי, מאגר ובטיפול לפי חודש, היסטוריה ומגמה</small></button>
       <button class="btn" data-act="export-md" ${has ? '' : 'disabled'}><b>📝 סיכום טקסט</b><small>להדבקה ב-Claude, ChatGPT, Gamma, Copilot</small></button>
       <button class="btn" data-act="export-json" ${has ? '' : 'disabled'}><b>{ } JSON</b><small>לכלים שקוראים נתונים מובנים</small></button>
     </div>
@@ -1595,6 +1596,12 @@ async function onAct(act, el) {
     }
     case 'backup': await doBackup(); break;
     case 'export-csv': await shareOrDownload(exportName('csv'), X.toCsv(report()), 'text/csv'); break;
+    case 'export-xlsx': {
+      const sheets = buildBacklogSheets(S.offices, S.backlog, th(), L.todayStr());
+      if (!sheets) { toast('עוד לא הוזן עומס', 'err'); break; }
+      await shareOrDownload(exportName('xlsx'), new Blob([await writeXlsx(sheets)]), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+      break;
+    }
     case 'export-json': await shareOrDownload(exportName('json'), X.toJson(report()), 'application/json'); break;
     case 'export-md': showMarkdown(); break;
     case 'export-open': {
