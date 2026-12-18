@@ -220,8 +220,11 @@ export function mergeOutput(d, imports) {
   const live = (imports || []).filter(x => !x.deleted && x.rows?.length);
   if (!live.length) return d;
   const rows = live.flatMap(x => x.rows);
-  const keys = new Set(rows.map(t => t[0] + '|' + t[1]));
-  const tasks = [...(d.tasks || []).filter(t => !keys.has(t[0] + '|' + t[1])), ...rows].sort((a, b) => a[0].localeCompare(b[0]) || String(a[1]).localeCompare(String(b[1]), 'en', { numeric: true }));
+  // קובץ תפוקה מלא מחליף את כל מה שהעובד עשה באותו יום; טבלת מעקב (דוחות בלבד) מחליפה רק את הדוחות
+  const full = new Set(rows.filter(t => t[6] !== 'g').map(t => t[0] + '|' + t[1]));
+  const grid = new Set(rows.filter(t => t[6] === 'g').map(t => t[0] + '|' + t[1]));
+  const drop = t => full.has(t[0] + '|' + t[1]) || (t[2] === 'reports' && grid.has(t[0] + '|' + t[1]));
+  const tasks = [...(d.tasks || []).filter(t => !drop(t)), ...rows].sort((a, b) => a[0].localeCompare(b[0]) || String(a[1]).localeCompare(String(b[1]), 'en', { numeric: true }));
   const from = rows.reduce((m, t) => t[0] < m ? t[0] : m, d.range?.from || '9999');
   // עובדים לשעבר (מהאקסל בלבד): לא פעילים, כך שלא נכנסים לשיבוץ ולתחזית, אבל נספרים בתפוקה ובממוצעים
   const known = new Set(d.employees.map(e => String(e.id)));
@@ -232,8 +235,9 @@ export function mergeOutput(d, imports) {
 
 /** שורות חודש שכבר נטען + שורות מקובץ חדש: הימים שבקובץ החדש מחליפים, שאר הימים נשמרים. */
 export function mergeMonthRows(oldRows, newRows) {
-  const days = new Set(newRows.map(t => t[0]));
-  const rows = [...(oldRows || []).filter(t => !days.has(t[0])), ...newRows].sort((a, b) => a[0].localeCompare(b[0]));
+  const days = new Set(newRows.filter(t => t[6] !== 'g').map(t => t[0]));
+  const grid = new Set(newRows.filter(t => t[6] === 'g').map(t => t[0] + '|' + t[1]));
+  const rows = [...(oldRows || []).filter(t => !days.has(t[0]) && !(t[2] === 'reports' && grid.has(t[0] + '|' + t[1]))), ...newRows].sort((a, b) => a[0].localeCompare(b[0]));
   const sum = kind => rows.filter(t => t[2] === kind).reduce((a, t) => a + (t[4] || 0), 0);
   const ds = rows.map(t => t[0]);
   return { rows, reports: sum('reports'), inquiries: sum('inquiries'), first: ds[0] || null, last: ds[ds.length - 1] || null, days: new Set(ds).size };
@@ -331,7 +335,7 @@ export function parseGridSheets(sheets, d, cellDay, nameMap = {}) {
           if (!row2[i] || !isFinite(q) || q <= 0) continue;
           const day = dayOf.get(i), ym = day.slice(0, 7);
           if (!months.has(ym)) months.set(ym, []);
-          months.get(ym).push([day, emp, 'reports', city, q, null]);
+          months.get(ym).push([day, emp, 'reports', city, q, null, 'g']); // 'g' = מטבלת מעקב: מחליף רק דוחות
           rowsRead++; any = true;
         }
         if (!e && any) formerNames.set(name, (formerNames.get(name) || 0) + 1);

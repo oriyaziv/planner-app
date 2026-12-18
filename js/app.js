@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.11';
+const APP_VERSION = '0.9.12';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -1351,7 +1351,7 @@ async function importOutputXlsx(f) {
     ${bad.length ? `<p class="banner warn small">משרדים שלא הותאמו לנתוני האתר, והשורות שלהם לא ייטענו: ${esc(bad.join(' · '))}</p>` : ''}
     ${!former.length && !bad.length ? '<p class="small">✅ כל העובדים והמשרדים הותאמו לנתוני האתר.</p>' : ''}
     ${exists.length ? `<p class="small muted">${esc(exists.map(m => L.monthLabel(m.ym)).join(', '))}: חלק כבר נטען מקובץ קודם. הימים שבקובץ הזה יוחלפו, ושאר הימים של החודש יישמרו.</p>` : ''}
-    <p class="small muted">לכל עובד ויום שבקובץ, הנתונים מהקובץ מחליפים את מה שהגיע מהאתר, כך ששום יום לא נספר פעמיים. אפשר להסיר את הקובץ אחר כך ב„עוד".</p>
+    <p class="small muted">${parsed.grid ? 'לכל עובד ויום שבטבלה, הדוחות מהטבלה מחליפים את הדוחות שהגיעו מהאתר (פניות ופעילויות אחרות מהאתר נשמרות), כך ששום דוח לא נספר פעמיים.' : 'לכל עובד ויום שבקובץ, הנתונים מהקובץ מחליפים את מה שהגיע מהאתר, כך ששום יום לא נספר פעמיים.'} ימים שלא בקובץ נשארים מהאתר. אפשר להסיר את הקובץ אחר כך ב„עוד".</p>
     <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
   dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
   dlg.querySelector('[data-ok]').onclick = async () => {
