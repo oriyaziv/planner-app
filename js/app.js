@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.12';
+const APP_VERSION = '0.9.13';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -266,13 +266,23 @@ const URG = { red: 'דחוף', orange: 'בינוני', green: 'לא דחוף' };
 const urgBadge = r => r.urg && r.urg.level !== 'none' ? `<span class="urg urg-${r.urg.level}">${URG[r.urg.level]}</span>` : '';
 const rowLevel = r => !r.cur ? 'none' : r.urg ? r.urg.level : r.level;
 
+/** מתי המספרים של המשרד השתנו לאחרונה (שמירה בלי שינוי לא נחשבת עדכון). */
+function lastUpdated(r) {
+  const h = L.officeHistory(S.backlog, r.kind, r.office?.id ?? null, r.th || th())[0];
+  if (!h) return '';
+  const at = h.snap.updated_at;
+  const t = at ? timeLabel(at) : L.dayLabel(h.date);
+  const back = at && at.slice(0, 10) !== h.date ? ` (צילום ל-${L.dayLabel(h.date)})` : '';
+  return `<div class="upd">עודכן לאחרונה ב-${t}${back}</div>`;
+}
+
 function loadCard(r, rank) {
   const oldest = r.oldestMonth ? `${L.monthLabel(r.oldestMonth)} · ${r.oldestAge} יום` : '—';
   return `
   <article class="lcard lvl-${rowLevel(r)} ${r.kind === 'inquiries' ? 'inq-card' : ''} clickable ${S.openCards.has(cardKey(r)) ? 'open' : ''}" data-act="card-toggle" data-key="${esc(cardKey(r))}" role="button" aria-expanded="${S.openCards.has(cardKey(r))}">
     <div class="lc-head">
       ${rank ? `<span class="rank">${rank}</span>` : ''}
-      <h3>${esc(r.name)}${r.kind === 'inquiries' ? ' <span class="tag">כל המשרדים</span>' : ''}</h3>
+      <h3>${esc(r.name)}${r.kind === 'inquiries' ? ' <span class="tag">כל המשרדים</span>' : ''}${lastUpdated(r)}</h3>
       ${urgBadge(r)}${deltaChip(r)}
     </div>
     <div class="lc-body">
@@ -1116,7 +1126,7 @@ function renderDesktop(app) {
   const { offs, inq, any } = rankedRows();
   const auto = th().auto;
   const prow = (r, i) => `<tr class="lvl-${rowLevel(r)} ${r.kind === 'inquiries' ? 'inq-row' : ''}">
-          <td>${r.kind === 'inquiries' ? '' : i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button></th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
+          <td>${r.kind === 'inquiries' ? '' : i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button>${lastUpdated(r)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
           <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td>
           <td title="${r.urg ? esc(r.urg.reasons.join(' · ')) : ''}">${r.urg ? `${urgBadge(r)}${r.urg.trend != null && Math.abs(r.urg.trend) >= 1 ? `<div class="small ${r.urg.trend > 0 ? 'bad' : 'good'}">${r.urg.trend > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.urg.trend))} יום/שבוע</div>` : ''}` : `<b>${r.score ? fmt(r.score) : ''}</b>`}</td></tr>

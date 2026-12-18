@@ -404,3 +404,4 @@ tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .map-table { margin-top: .4rem; border-collapse: collapse; }
 .map-table th { text-align: start; padding: .2rem .4rem; font-weight: 600; }
 .map-table select { max-width: 12rem; }
+.upd { font-size: .72rem; font-weight: 400; color: var(--muted, #64748b); margin-top: .1rem; }
