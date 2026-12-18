@@ -400,3 +400,4 @@ tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .warn-t { color: var(--orange); }
 .sub-h-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
 .hrs-table input { width: 6.5rem; }
+.emp-table .rate { background: color-mix(in srgb, var(--primary) 6%, transparent); }

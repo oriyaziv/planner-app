@@ -356,6 +356,9 @@ export function employeeWork(siteData, offices, since, until) {
   return [...W.values()].map(w => ({
     emp: w.emp, name: w.name, reports: w.reports, inquiries: w.inquiries, days: w.days.size,
     repDays: w.repDays.size, inqDays: w.inqDays.size,
+    // דוחות ופניות יחד („יחידות"): הקצב אמור להיות שווה, אז סופרים אותם כאחד
+    units: w.reports + w.inquiries, unitDays: new Set([...w.repDays, ...w.inqDays]).size,
+    perDay: (w.repDays.size || w.inqDays.size) ? r1((w.reports + w.inquiries) / new Set([...w.repDays, ...w.inqDays]).size) : null,
     repPerDay: w.repDays.size ? r1(w.reports / w.repDays.size) : null,
     inqPerDay: w.inqDays.size ? r1(w.inquiries / w.inqDays.size) : null,
     byOffice: [...w.byOffice.values()].map(o => ({ name: o.name, qty: o.qty, days: o.days.size, perDay: r1(o.qty / o.days.size) })).sort((a, b) => b.qty - a.qty),
@@ -481,9 +484,9 @@ export function periodRange(p, today = todayStr()) {
 
 /** ממוצע המחלקה ליום: סך כל הדוחות / סך ימי הדוחות של כל העובדים (וכך לפניות). */
 export function deptPerDay(rows) {
-  const r = rows.reduce((a, e) => ({ rep: a.rep + e.reports, repD: a.repD + e.repDays, inq: a.inq + e.inquiries, inqD: a.inqD + e.inqDays }), { rep: 0, repD: 0, inq: 0, inqD: 0 });
+  const r = rows.reduce((a, e) => ({ rep: a.rep + e.reports, repD: a.repD + e.repDays, inq: a.inq + e.inquiries, inqD: a.inqD + e.inqDays, u: a.u + (e.units || 0), uD: a.uD + (e.unitDays || 0) }), { rep: 0, repD: 0, inq: 0, inqD: 0, u: 0, uD: 0 });
   const r1 = x => Math.round(x * 10) / 10;
-  return { rep: r.repD ? r1(r.rep / r.repD) : null, inq: r.inqD ? r1(r.inq / r.inqD) : null };
+  return { rep: r.repD ? r1(r.rep / r.repD) : null, inq: r.inqD ? r1(r.inq / r.inqD) : null, all: r.uD ? r1(r.u / r.uD) : null };
 }
 
 /**
@@ -542,13 +545,14 @@ export function employeeHourly(siteData, hours, since, until) {
   }
   for (const m of M.values()) {
     if (!m.inDays.size) continue;
-    const o = out.get(m.emp) || { hours: 0, repHours: 0, inqHours: 0, reports: 0, inquiries: 0, missing: [] };
+    const o = out.get(m.emp) || { hours: 0, workHours: 0, repHours: 0, inqHours: 0, reports: 0, inquiries: 0, missing: [] };
     const h = H.get(m.emp + '|' + m.ym);
     if (h == null) { if (m.qty.reports || m.qty.inquiries) o.missing.push(m.ym); out.set(m.emp, o); continue; }
     const perDay = h / m.days.size;
     for (const d of m.inDays) {
       const ks = m.days.get(d);
       o.hours += perDay;
+      if (ks.has('reports') || ks.has('inquiries')) o.workHours += perDay; // יום עם דוחות/פניות נספר כולו
       if (ks.has('reports')) o.repHours += perDay / ks.size;
       if (ks.has('inquiries')) o.inqHours += perDay / ks.size;
     }
@@ -559,6 +563,8 @@ export function employeeHourly(siteData, hours, since, until) {
   for (const o of out.values()) {
     o.repPerHour = o.repHours ? r2(o.reports / o.repHours) : null;
     o.inqPerHour = o.inqHours ? r2(o.inquiries / o.inqHours) : null;
+    o.units = o.reports + o.inquiries;
+    o.perHour = o.workHours ? r2(o.units / o.workHours) : null;
     o.missing.sort();
   }
   return out;
@@ -566,8 +572,8 @@ export function employeeHourly(siteData, hours, since, until) {
 
 /** ממוצע המחלקה לשעה: רק מעובדים וחודשים שהוזנו להם שעות. */
 export function deptPerHour(hourly) {
-  let rep = 0, repH = 0, inq = 0, inqH = 0;
-  for (const o of hourly.values()) { if (o.repHours) { rep += o.reports; repH += o.repHours; } if (o.inqHours) { inq += o.inquiries; inqH += o.inqHours; } }
+  let rep = 0, repH = 0, inq = 0, inqH = 0, u = 0, uH = 0;
+  for (const o of hourly.values()) { if (o.repHours) { rep += o.reports; repH += o.repHours; } if (o.inqHours) { inq += o.inquiries; inqH += o.inqHours; } if (o.workHours) { u += o.units; uH += o.workHours; } }
   const r2 = x => Math.round(x * 100) / 100;
-  return { rep: repH ? r2(rep / repH) : null, inq: inqH ? r2(inq / inqH) : null };
+  return { rep: repH ? r2(rep / repH) : null, inq: inqH ? r2(inq / inqH) : null, all: uH ? r2(u / uH) : null };
 }

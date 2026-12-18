@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.7';
+const APP_VERSION = '0.9.8';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -913,26 +913,27 @@ function progressView() {
   const vsH = (v, avg) => { if (v == null || !avg) return ''; const pc = Math.round((v / avg - 1) * 100); return ` <span class="vs ${pc >= 0 ? 'good' : 'bad'}" title="מול ממוצע המחלקה לשעה (${fmt2(avg)})"><bdi dir="ltr">${pc > 0 ? '+' : ''}${pc}%</bdi></span>`; };
   const cell = (n, perDay, avg, perHour = null, avgH = null) => n ? `<b>${fmt(n)}</b>${perDay != null ? `<div class="per">${fmt1(perDay)} ליום</div>` : ''}${vs(perDay, avg)}${perHour != null ? `<div class="per hr">⏱ ${fmt2(perHour)} לשעה${vsH(perHour, avgH)}</div>` : ''}` : '<span class="muted">—</span>';
   const hrsOf = id => hourly.get(String(id));
+  const cnt = n => n ? `<b>${fmt(n)}</b>` : '<span class="muted">—</span>';
   const hrsCell = e => { const o = hrsOf(e.emp); if (!o) return ''; return `${o.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}${o.missing.length ? `<div class="per warn-t" title="חסרות שעות ל: ${o.missing.map(m => L.monthLabel(m)).join(', ')}">חסרות שעות: ${o.missing.map(m => L.monthLabel(m, true)).join(', ')}</div>` : ''}`; };
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
   const empRows = shown.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
-    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}${hrsCell(e)}</td><td>${cell(e.reports, e.repPerDay, dept.rep, hrsOf(e.emp)?.repPerHour, deptH.rep)}</td><td>${cell(e.inquiries, e.inqPerDay, dept.inq, hrsOf(e.emp)?.inqPerHour, deptH.inq)}</td></tr>
-    ${open ? `<tr class="hdet"><td colspan="4">
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}${hrsCell(e)}</td><td class="rate">${cell(e.units, e.perDay, dept.all, hrsOf(e.emp)?.perHour, deptH.all)}</td><td>${cnt(e.reports)}</td><td>${cnt(e.inquiries)}</td></tr>
+    ${open ? `<tr class="hdet"><td colspan="5">
       ${e.byOffice.length ? `<table class="mb-table"><thead><tr><th>משרד</th><th>דוחות</th><th>ימים</th><th>ליום</th></tr></thead><tbody>${e.byOffice.map(o => `<tr><th>${esc(o.name)}</th><td><b>${fmt(o.qty)}</b></td><td>${o.days}</td><td>${fmt1(o.perDay)}</td></tr>`).join('')}</tbody></table>` : ''}
       ${e.other.length ? `<div class="small" style="margin:.4rem 0">פעילויות אחרות: ${e.other.map(o => `${esc(o.name)} (${o.days} ${o.days === 1 ? 'יום' : 'ימים'})`).join(' · ')}</div>` : ''}
       <table class="mb-table"><thead><tr><th>שבוע</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead><tbody>${e.weeks.map(w => `<tr><th>${shortDay(w.week)}</th><td>${w.days}</td><td>${w.reports ? fmt(w.reports) : '—'}</td><td>${w.inquiries ? fmt(w.inquiries) : '—'}</td></tr>`).join('')}</tbody></table>
     </td></tr>` : ''}`;
-  }).join('') + missing.map(id => `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th><td colspan="3" class="muted">אין תפוקה בתקופה הזו</td></tr>`).join('');
+  }).join('') + missing.map(id => `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th><td colspan="4" class="muted">אין תפוקה בתקופה הזו</td></tr>`).join('');
   const selTot = L.deptPerDay(shown);
   const sumOf = (rows, k) => rows.reduce((a, e) => a + e[k], 0);
   const dH = v => v != null ? `<div class="per hr">⏱ ${fmt2(v)} לשעה</div>` : '';
-  const deptRow = `<tr class="dept-row"><th>ממוצע המחלקה</th><td></td><td>${dept.rep != null ? `${fmt1(dept.rep)} ליום` : '—'}${dH(deptH.rep)}</td><td>${dept.inq != null ? `${fmt1(dept.inq)} ליום` : '—'}${dH(deptH.inq)}</td></tr>`;
+  const deptRow = `<tr class="dept-row"><th>ממוצע המחלקה</th><td></td><td class="rate">${dept.all != null ? `${fmt1(dept.all)} ליום` : '—'}${dH(deptH.all)}</td><td></td><td></td></tr>`;
   // סה״כ לנבחרים לשעה
   const selH = L.deptPerHour(new Map([...hourly].filter(([id]) => !sel.size || sel.has(id))));
   const foot = sel.size
-    ? `<tr><th>סה״כ לנבחרים</th><td></td><td>${cell(sumOf(shown, 'reports'), selTot.rep, dept.rep, selH.rep, deptH.rep)}</td><td>${cell(sumOf(shown, 'inquiries'), selTot.inq, dept.inq, selH.inq, deptH.inq)}</td></tr>${deptRow}`
-    : `<tr><th>סה״כ</th><td>${nd}</td><td><b>${fmt(totRep)}</b></td><td><b>${fmt(totInq)}</b></td></tr>${deptRow}`;
+    ? `<tr><th>סה״כ לנבחרים</th><td></td><td class="rate">${cell(sumOf(shown, 'units'), selTot.all, dept.all, selH.all, deptH.all)}</td><td>${cnt(sumOf(shown, 'reports'))}</td><td>${cnt(sumOf(shown, 'inquiries'))}</td></tr>${deptRow}`
+    : `<tr><th>סה״כ</th><td>${nd}</td><td class="rate"><b>${fmt(totRep + totInq)}</b></td><td><b>${fmt(totRep)}</b></td><td><b>${fmt(totInq)}</b></td></tr>${deptRow}`;
 
   /* ---- בחירת עובדים ---- */
   const q = S.progQ.trim();
@@ -961,17 +962,14 @@ function progressView() {
         const d = prev == null ? 0 : Math.round((v - prev) * 10) / 10;
         return `<td><b>${fmt1(v)}</b>${d ? `<div class="per ${d > 0 ? 'good' : 'bad'}">${d > 0 ? '▲' : '▼'} ${fmt1(Math.abs(d))}</div>` : ''}${extra}</td>`;
       };
-      const kinds = new Set();
       const rows = [...sel].map(id => {
-        const tot = B.reduce((a, b) => { const r = b.by.get(id); return r ? { rep: a.rep + r.repDays, inq: a.inq + r.inqDays } : a; }, { rep: 0, inq: 0 });
-        if (!tot.rep && !tot.inq) return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th><td colspan="${B.length}" class="muted">אין תפוקה</td></tr>`;
-        const k = tot.inq > tot.rep ? 'inq' : 'rep';
-        kinds.add(k);
-        const vals = B.map(b => { const r = b.by.get(id); return r ? (k === 'rep' ? r.repPerDay : r.inqPerDay) : null; });
-        return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)} <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i, (() => { const r = b.by.get(id); const n = r ? (k === 'rep' ? r.repDays : r.inqDays) : 0; const ph = b.hourly.get(id)?.[k === 'rep' ? 'repPerHour' : 'inqPerHour']; return (ph != null ? `<div class="per hr">⏱ ${fmt2(ph)} לשעה</div>` : '') + (n ? `<div class="muted small">${n} ימים</div>` : ''); })())).join('')}</tr>`;
+        if (!B.some(b => b.by.get(id)?.unitDays)) return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th><td colspan="${B.length}" class="muted">אין תפוקה</td></tr>`;
+        const vals = B.map(b => b.by.get(id)?.perDay ?? null);
+        return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th>${B.map((b, i) => arrowCell(vals, i, (() => { const r = b.by.get(id); const n = r ? r.unitDays : 0; const ph = b.hourly.get(id)?.perHour; return (ph != null ? `<div class="per hr">⏱ ${fmt2(ph)} לשעה</div>` : '') + (n ? `<div class="muted small">${n} ימים</div>` : ''); })())).join('')}</tr>`;
       }).join('');
-      const deptRows = [...kinds].map(k => { const vals = B.map(b => b.dept[k]); return `<tr class="dept-row"><th>ממוצע המחלקה <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i, b.deptH[k] != null ? `<div class="per hr">⏱ ${fmt2(b.deptH[k])} לשעה</div>` : '')).join('')}</tr>`; }).join('');
-      trendSection = `<h3 class="sub-h">מגמה לאורך זמן <span class="muted small">(ממוצע ליום, לפי ${tr.unit === 'week' ? 'שבוע' : 'חודש'})</span></h3>
+      const dVals = B.map(b => b.dept.all);
+      const deptRows = `<tr class="dept-row"><th>ממוצע המחלקה</th>${B.map((b, i) => arrowCell(dVals, i, b.deptH.all != null ? `<div class="per hr">⏱ ${fmt2(b.deptH.all)} לשעה</div>` : '')).join('')}</tr>`;
+      trendSection = `<h3 class="sub-h">מגמה לאורך זמן <span class="muted small">(דוחות+פניות, ממוצע ליום, לפי ${tr.unit === 'week' ? 'שבוע' : 'חודש'})</span></h3>
         <div class="team-table-wrap"><table class="mb-table trend-table"><thead><tr><th>עובד</th>${B.map(b => `<th>${colHead(b)}</th>`).join('')}</tr></thead><tbody>${rows}${deptRows}</tbody></table></div>
         ${B.some(b => b.partial) ? '<div class="muted small">* חלק מהשבוע/החודש בלבד (קצה התקופה).</div>' : ''}`;
     }
@@ -980,7 +978,7 @@ function progressView() {
     ? `<div class="empty-state"><p>אין עדיין נתוני תפוקה.</p><p class="muted">טוענים קובץ »ייצוא לתכנון« מאתר הנוכחות, או את אקסל התפוקה (בלשונית „עוד").</p></div>`
     : !emps.length && !missing.length ? `<p class="muted">אין תפוקה בתקופה הזו${outUntil ? ` (הנתונים שנטענו עד ${L.dayLabel(outUntil)})` : ''}.</p>`
     : `<div class="team-table-wrap"><table class="mb-table emp-table">
-        <thead><tr><th>עובד</th><th>ימים</th><th>דוחות</th><th>פניות</th></tr></thead>
+        <thead><tr><th>עובד</th><th>ימים</th><th class="rate">דוחות+פניות</th><th>דוחות</th><th>פניות</th></tr></thead>
         <tbody>${empRows}</tbody>
         <tfoot>${foot}</tfoot>
       </table></div>`;
@@ -1040,7 +1038,7 @@ function progressView() {
   <h3 class="sub-h">המשרדים לאורך זמן</h3>
   ${offSection}
   <div class="muted small how">
-    <p><b>עובדים</b>: מהתפוקה שנטענה (קובץ »ייצוא לתכנון« או אקסל התפוקה). „ליום" = ממוצע בימים שבהם העובד עשה את סוג העבודה הזה. <b>⏱ לשעה</b>: לפי שעות העבודה בפועל שהוזנו לחודש; השעות של החודש מתחלקות בין ימי העבודה של העובד, ויום עם דוחות ופניות מתחלק חצי-חצי. חודש בלי שעות לא נכנס לחישוב לשעה. „מהממוצע" = מול ממוצע המחלקה ליום באותה תקופה. לחיצה על עובד: פירוט לפי משרד ולפי שבוע. <b>מגמה</b>: מופיעה כשמסמנים עובדים; לכל עובד הסוג שהוא עושה בעיקר (דוחות או פניות), ▲/▼ = שינוי מהשבוע/החודש הקודם.</p>
+    <p><b>עובדים</b>: מהתפוקה שנטענה (קובץ »ייצוא לתכנון« או אקסל התפוקה). <b>יחד</b> = דוחות ופניות נספרים יחד (אותו קצב). „ליום" = ממוצע בימים שבהם העובד עשה דוחות או פניות. <b>⏱ לשעה</b>: לפי שעות העבודה בפועל שהוזנו לחודש; השעות של החודש מתחלקות שווה בין ימי העבודה של העובד, ויום שהיו בו רק פעילויות אחרות (כמו הדרכה) לא נכנס. חודש בלי שעות לא נכנס לחישוב לשעה. „מהממוצע" = מול ממוצע המחלקה באותה תקופה. לחיצה על עובד: פירוט לפי משרד ולפי שבוע. <b>מגמה</b>: מופיעה כשמסמנים עובדים; ▲/▼ = שינוי מהשבוע/החודש הקודם.</p>
     <p><b>המתנה ממוצעת</b>: כמה זמן בממוצע מחכה דוח שעוד לא טופל, לפי חודשי הכניסה בעדכון העומס האחרון. החץ = השינוי מתחילת התקופה (▲ אדום = מחכים יותר זמן). לחיצה על משרד: כל העדכונים בתקופה.</p>
     <p><b>טופלו</b> במשרד: לפי התפוקה שנטענה. <span class="est">≈</span> = אין תפוקה לתקופה, הערכה מינימלית מירידת המלאי.</p>
   </div>`;
