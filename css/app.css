@@ -396,3 +396,7 @@ table.entry th.m small.from { display: block; font-size: .65rem; font-weight: 40
 .vs.bad, .per.bad { color: var(--red); }
 tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .trend-table td { white-space: nowrap; }
+.per.hr { color: var(--primary); }
+.warn-t { color: var(--orange); }
+.sub-h-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
+.hrs-table input { width: 6.5rem; }

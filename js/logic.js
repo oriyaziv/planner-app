@@ -185,7 +185,7 @@ export function planMerge(local, incoming, stores) {
 
 export const STORE_LABELS = {
   offices: 'משרדים', backlog: 'צילומי עומס', intake: 'הערכות כניסה', office_skills: 'מיפוי משרד↔נושא', emp_prefs: 'הגדרות עובדים', output_import: 'תפוקה מאקסל',
-  site_snapshot: 'נתוני אתר', plans: 'תוכניות', settings: 'הגדרות', activity: 'יומן פעולות',
+  site_snapshot: 'נתוני אתר', plans: 'תוכניות', settings: 'הגדרות', activity: 'יומן פעולות', emp_hours: 'שעות עבודה',
 };
 
 export function describeMerge(plan) {
@@ -511,4 +511,63 @@ export function employeeTrend(siteData, offices, from, until, ids) {
     return { ...b, dept: deptPerDay(rows), by };
   });
   return { unit, buckets: out };
+}
+
+/* ---------- שעות עבודה בפועל (מוזנות ידנית, לעובד ולחודש) ---------- */
+
+/**
+ * תפוקה לשעה בתקופה (since < day <= until). hours: [{ emp, ym, hours }].
+ * השעות של חודש מתחלקות בין ימי העבודה של העובד באותו חודש (ימים עם תפוקה כלשהי),
+ * ויום שבו היו כמה סוגי עבודה מתחלק ביניהם שווה בשווה. חודש בלי שעות לא נכנס לחישוב (ומדווח ב-missing).
+ * מחזיר Map emp → { hours, repHours, inqHours, reports, inquiries, repPerHour, inqPerHour, missing: [ym] }.
+ */
+export function employeeHourly(siteData, hours, since, until) {
+  const out = new Map();
+  if (!siteData) return out;
+  const H = new Map((hours || []).filter(h => h.hours > 0 && !h.deleted).map(h => [String(h.emp) + '|' + h.ym, Number(h.hours)]));
+  const fromYm = since ? addDaysStr(since, 1).slice(0, 7) : null, toYm = until ? until.slice(0, 7) : null;
+  const M = new Map(); // emp|ym → { days: Map day → Set kinds, qty: {reports, inquiries} בתקופה, inDays: Set }
+  for (const [day, e, kind, , qty] of siteData.tasks || []) {
+    const ym = day.slice(0, 7);
+    if ((fromYm && ym < fromYm) || (toYm && ym > toYm)) continue;
+    const key = String(e) + '|' + ym;
+    if (!M.has(key)) M.set(key, { emp: String(e), ym, days: new Map(), qty: { reports: 0, inquiries: 0 }, inDays: new Set() });
+    const m = M.get(key);
+    if (!m.days.has(day)) m.days.set(day, new Set());
+    m.days.get(day).add(kind === 'reports' || kind === 'inquiries' ? kind : 'other');
+    if ((!since || day > since) && (!until || day <= until)) {
+      m.inDays.add(day);
+      if (kind === 'reports' || kind === 'inquiries') m.qty[kind] += Number(qty) || 0;
+    }
+  }
+  for (const m of M.values()) {
+    if (!m.inDays.size) continue;
+    const o = out.get(m.emp) || { hours: 0, repHours: 0, inqHours: 0, reports: 0, inquiries: 0, missing: [] };
+    const h = H.get(m.emp + '|' + m.ym);
+    if (h == null) { if (m.qty.reports || m.qty.inquiries) o.missing.push(m.ym); out.set(m.emp, o); continue; }
+    const perDay = h / m.days.size;
+    for (const d of m.inDays) {
+      const ks = m.days.get(d);
+      o.hours += perDay;
+      if (ks.has('reports')) o.repHours += perDay / ks.size;
+      if (ks.has('inquiries')) o.inqHours += perDay / ks.size;
+    }
+    o.reports += m.qty.reports; o.inquiries += m.qty.inquiries;
+    out.set(m.emp, o);
+  }
+  const r2 = x => Math.round(x * 100) / 100;
+  for (const o of out.values()) {
+    o.repPerHour = o.repHours ? r2(o.reports / o.repHours) : null;
+    o.inqPerHour = o.inqHours ? r2(o.inquiries / o.inqHours) : null;
+    o.missing.sort();
+  }
+  return out;
+}
+
+/** ממוצע המחלקה לשעה: רק מעובדים וחודשים שהוזנו להם שעות. */
+export function deptPerHour(hourly) {
+  let rep = 0, repH = 0, inq = 0, inqH = 0;
+  for (const o of hourly.values()) { if (o.repHours) { rep += o.reports; repH += o.repHours; } if (o.inqHours) { inq += o.inquiries; inqH += o.inqHours; } }
+  const r2 = x => Math.round(x * 100) / 100;
+  return { rep: repH ? r2(rep / repH) : null, inq: inqH ? r2(inq / inqH) : null };
 }

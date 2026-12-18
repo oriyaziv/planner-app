@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.6';
+const APP_VERSION = '0.9.7';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -33,7 +33,7 @@ const S = {
   progPer: { mode: 'days', days: 30 }, progUnit: 'total', progOpen: new Set(), progQ: '',
   progEmps: new Set((() => { try { return JSON.parse(localStorage.getItem('planner.prog_emps') || '[]').map(String); } catch { return []; } })()),
   openCards: new Set(), activity: [], actShow: 30, openHist: new Set(), histAll: new Set(),
-  offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
+  hours: [], offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
   tab: localStorage.getItem('planner.tab') || 'load',
   cumEntry: localStorage.getItem('planner.entry_cum') !== '0', // ברירת מחדל למשרד שלא נבחר לו אופן הזנה
@@ -79,6 +79,7 @@ async function loadAll() {
   S.prefs = (await db.all('emp_prefs')).filter(x => !x.deleted);
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
   S.activity = (await db.all('activity')).sort((a, b) => b.at.localeCompare(a.at));
+  S.hours = (await db.all('emp_hours')).filter(x => !x.deleted && x.hours > 0);
 }
 
 /* ---------- עזרי ממשק ---------- */
@@ -107,7 +108,7 @@ function toastAction(msg, label, fn, ms = 8000) {
 
 /* ---------- יומן פעולות ---------- */
 const ACT_KEEP = 400;
-const ACT_ICON = { save: '💾', delete: '🗑', restore: '↩', site: '⬆', output: '📊', merge: '🔀', backup_restore: '⏪', settings: '⚙' };
+const ACT_ICON = { hours: '⏱', save: '💾', delete: '🗑', restore: '↩', site: '⬆', output: '📊', merge: '🔀', backup_restore: '⏪', settings: '⚙' };
 /** רושם פעולה ביומן. prev = רשומות שהוחלפו או נמחקו, כדי שאפשר יהיה להחזיר אותן. */
 async function logAct(kind, text, { details = [], prev = null } = {}) {
   const now = db.nowIso();
@@ -812,6 +813,66 @@ function historyView() {
 const PERIODS = [[7, 'שבוע'], [30, 'חודש'], [90, '3 חודשים'], [0, 'הכול']];
 const fmt1 = n => n === null || n === undefined ? '—' : (Math.round(n * 10) / 10).toLocaleString('he-IL');
 
+/** הזנת שעות עבודה בפועל לעובד ולחודש. */
+function hoursDialog() {
+  const data = S.site?.data;
+  if (!data) return toast('קודם טוענים נתוני תפוקה', 'err');
+  const today = L.todayStr();
+  const months = [...new Set((data.tasks || []).map(t => t[0].slice(0, 7)))].filter(m => m <= today.slice(0, 7)).sort().reverse().slice(0, 12);
+  if (!months.length) return toast('אין עדיין חודשים עם תפוקה', 'err');
+  let ym = months[0];
+  const pend = new Map(); // emp|ym → הטקסט שהוקלד
+  const emp = new Map(data.employees.map(e => [String(e.id), e]));
+  const cur = (id, m) => S.hours.find(h => String(h.emp) === id && h.ym === m);
+  const dlg = openDialog(`<h2>⏱ שעות עבודה בפועל</h2>
+    <p class="small muted">כמה שעות כל עובד עבד בפועל בחודש (לפי דוח הנוכחות). מזה מחושב הממוצע לשעה. עובד בלי נתון משאירים ריק.</p>
+    <div class="hrs-body"></div>
+    <div class="btn-row end"><button class="btn primary" data-ok>שמירה</button><button class="btn ghost" data-cancel>ביטול</button></div>`, { wide: true });
+  const body = dlg.querySelector('.hrs-body');
+  const draw = () => {
+    const days = new Map();
+    for (const [day, e] of data.tasks || []) if (day.slice(0, 7) === ym) { const k = String(e); if (!days.has(k)) days.set(k, new Set()); days.get(k).add(day); }
+    const ids = new Set([...days.keys(), ...S.hours.filter(h => h.ym === ym).map(h => String(h.emp))]);
+    const rows = [...ids].map(id => ({ id, name: emp.get(id)?.name || 'עובד ' + id, former: !emp.get(id)?.active, days: days.get(id)?.size || 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'he', { numeric: true }));
+    const filled = rows.filter(r => { const k = r.id + '|' + ym; const v = pend.has(k) ? pend.get(k) : cur(r.id, ym)?.hours; return v !== '' && v != null; }).length;
+    body.innerHTML = `<div class="chips">${months.map(m => `<button class="chip ${m === ym ? 'on' : ''}" data-hym="${m}">${L.monthLabel(m, true)}${S.hours.some(h => h.ym === m) || [...pend.keys()].some(k => k.endsWith('|' + m)) ? ' ✓' : ''}</button>`).join('')}</div>
+      <p class="small">${L.monthLabel(ym)} · הוזנו <b class="hrs-count">${filled}</b> מתוך ${rows.length} עובדים</p>
+      <div class="dlg-scroll"><table class="mb-table hrs-table"><thead><tr><th>עובד</th><th>ימי עבודה</th><th>שעות בחודש</th></tr></thead><tbody>
+      ${rows.map(r => { const k = r.id + '|' + ym; const v = pend.has(k) ? pend.get(k) : (cur(r.id, ym)?.hours ?? ''); return `<tr><th>${esc(r.name)}${r.former ? ' <span class="tag">לשעבר</span>' : ''}</th><td>${r.days || '—'}</td><td><input type="number" inputmode="decimal" min="0" max="400" step="0.5" data-k="${esc(k)}" value="${esc(String(v))}" placeholder="—" aria-label="שעות של ${esc(r.name)}"></td></tr>`; }).join('')}
+      </tbody></table></div>`;
+  };
+  draw();
+  body.addEventListener('input', e => {
+    const k = e.target.dataset?.k;
+    if (!k) return;
+    pend.set(k, e.target.value.trim());
+    const c = body.querySelector('.hrs-count');
+    if (c) c.textContent = [...body.querySelectorAll('input[data-k]')].filter(i => i.value.trim() !== '').length;
+  });
+  body.addEventListener('click', e => { const b = e.target.closest('[data-hym]'); if (b) { ym = b.dataset.hym; draw(); } });
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-ok]').onclick = async () => {
+    const now = db.nowIso(), recs = [], details = [];
+    for (const [k, v] of pend) {
+      const [id, m] = [k.slice(0, k.lastIndexOf('|')), k.slice(k.lastIndexOf('|') + 1)];
+      const old = cur(id, m);
+      const n = v === '' ? null : Number(v);
+      if (n != null && (!isFinite(n) || n < 0 || n > 400)) return toast(`מספר שעות לא תקין: ${v}`, 'err');
+      if ((old?.hours ?? null) === n) continue;
+      recs.push(n == null ? { id: k, emp: id, ym: m, hours: null, deleted: true, updated_at: now } : { id: k, emp: id, ym: m, hours: n, updated_at: now });
+      details.push(`${emp.get(id)?.name || 'עובד ' + id}, ${L.monthLabel(m, true)}: ${n == null ? 'נמחק' : n + ' שעות'}${old ? ` (היה ${old.hours})` : ''}`);
+    }
+    if (!recs.length) { dlg.close(); return; }
+    await db.putMany('emp_hours', recs);
+    await loadAll();
+    dlg.close();
+    await logAct('hours', `עודכנו שעות עבודה: ${recs.length} ${recs.length === 1 ? 'שורה' : 'שורות'}`, { details });
+    toast('השעות נשמרו', 'ok');
+    render();
+  };
+}
+
 function progressView() {
   const wdays = S.settings.work_days || [0, 1, 2, 3, 4];
   const today = L.todayStr();
@@ -831,6 +892,9 @@ function progressView() {
   /* ---- העובדים ---- */
   const emps = L.employeeWork(data, S.offices, since, until);
   const dept = L.deptPerDay(emps);
+  const hourly = L.employeeHourly(data, S.hours, since, until);
+  const deptH = L.deptPerHour(hourly);
+  const anyHours = [...hourly.values()].some(o => o.hours > 0);
   const sel = S.progEmps;
   const empName = new Map((data?.employees || []).map(e => [String(e.id), e.name]));
   const shown = sel.size ? emps.filter(e => sel.has(String(e.emp))) : emps;
@@ -844,12 +908,16 @@ function progressView() {
   const coverage = !data ? '' : !outFirst ? '<div class="out-cov warn">אין עדיין תפוקה בנתונים שנטענו.</div>'
     : `<div class="out-cov ${since && since < L.addDaysStr(outFirst, -1) ? 'warn' : ''}">📅 יש תפוקה מ-<b>${L.dayLabel(outFirst)}</b> עד <b>${L.dayLabel(outLast)}</b>${since && since < L.addDaysStr(outFirst, -1) ? ' · התקופה שנבחרה מתחילה לפני כן, אז הסכומים חלקיים. לחודשים קודמים: טוענים את אקסל התפוקה בלשונית „עוד".' : ''}</div>`;
   // מול ממוצע המחלקה ליום
-  const vs = (v, avg) => { if (v == null || !avg) return ''; const pc = Math.round((v / avg - 1) * 100); return `<div class="vs ${pc >= 0 ? 'good' : 'bad'}" title="מול ממוצע המחלקה (${fmt1(avg)} ליום)">${pc > 0 ? '+' : ''}${pc}% מהממוצע</div>`; };
-  const cell = (n, perDay, avg) => n ? `<b>${fmt(n)}</b>${perDay != null ? `<div class="per">${fmt1(perDay)} ליום</div>` : ''}${vs(perDay, avg)}` : '<span class="muted">—</span>';
+  const vs = (v, avg) => { if (v == null || !avg) return ''; const pc = Math.round((v / avg - 1) * 100); return `<div class="vs ${pc >= 0 ? 'good' : 'bad'}" title="מול ממוצע המחלקה (${fmt1(avg)} ליום)"><bdi dir="ltr">${pc > 0 ? '+' : ''}${pc}%</bdi> מהממוצע</div>`; };
+  const fmt2 = x => (Math.round(x * 100) / 100).toLocaleString('he-IL', { maximumFractionDigits: 2 });
+  const vsH = (v, avg) => { if (v == null || !avg) return ''; const pc = Math.round((v / avg - 1) * 100); return ` <span class="vs ${pc >= 0 ? 'good' : 'bad'}" title="מול ממוצע המחלקה לשעה (${fmt2(avg)})"><bdi dir="ltr">${pc > 0 ? '+' : ''}${pc}%</bdi></span>`; };
+  const cell = (n, perDay, avg, perHour = null, avgH = null) => n ? `<b>${fmt(n)}</b>${perDay != null ? `<div class="per">${fmt1(perDay)} ליום</div>` : ''}${vs(perDay, avg)}${perHour != null ? `<div class="per hr">⏱ ${fmt2(perHour)} לשעה${vsH(perHour, avgH)}</div>` : ''}` : '<span class="muted">—</span>';
+  const hrsOf = id => hourly.get(String(id));
+  const hrsCell = e => { const o = hrsOf(e.emp); if (!o) return ''; return `${o.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}${o.missing.length ? `<div class="per warn-t" title="חסרות שעות ל: ${o.missing.map(m => L.monthLabel(m)).join(', ')}">חסרות שעות: ${o.missing.map(m => L.monthLabel(m, true)).join(', ')}</div>` : ''}`; };
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
   const empRows = shown.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
-    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}</td><td>${cell(e.reports, e.repPerDay, dept.rep)}</td><td>${cell(e.inquiries, e.inqPerDay, dept.inq)}</td></tr>
+    return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}${hrsCell(e)}</td><td>${cell(e.reports, e.repPerDay, dept.rep, hrsOf(e.emp)?.repPerHour, deptH.rep)}</td><td>${cell(e.inquiries, e.inqPerDay, dept.inq, hrsOf(e.emp)?.inqPerHour, deptH.inq)}</td></tr>
     ${open ? `<tr class="hdet"><td colspan="4">
       ${e.byOffice.length ? `<table class="mb-table"><thead><tr><th>משרד</th><th>דוחות</th><th>ימים</th><th>ליום</th></tr></thead><tbody>${e.byOffice.map(o => `<tr><th>${esc(o.name)}</th><td><b>${fmt(o.qty)}</b></td><td>${o.days}</td><td>${fmt1(o.perDay)}</td></tr>`).join('')}</tbody></table>` : ''}
       ${e.other.length ? `<div class="small" style="margin:.4rem 0">פעילויות אחרות: ${e.other.map(o => `${esc(o.name)} (${o.days} ${o.days === 1 ? 'יום' : 'ימים'})`).join(' · ')}</div>` : ''}
@@ -858,9 +926,12 @@ function progressView() {
   }).join('') + missing.map(id => `<tr><th>${esc(empName.get(id) || 'עובד ' + id)}</th><td colspan="3" class="muted">אין תפוקה בתקופה הזו</td></tr>`).join('');
   const selTot = L.deptPerDay(shown);
   const sumOf = (rows, k) => rows.reduce((a, e) => a + e[k], 0);
-  const deptRow = `<tr class="dept-row"><th>ממוצע המחלקה</th><td></td><td>${dept.rep != null ? `${fmt1(dept.rep)} ליום` : '—'}</td><td>${dept.inq != null ? `${fmt1(dept.inq)} ליום` : '—'}</td></tr>`;
+  const dH = v => v != null ? `<div class="per hr">⏱ ${fmt2(v)} לשעה</div>` : '';
+  const deptRow = `<tr class="dept-row"><th>ממוצע המחלקה</th><td></td><td>${dept.rep != null ? `${fmt1(dept.rep)} ליום` : '—'}${dH(deptH.rep)}</td><td>${dept.inq != null ? `${fmt1(dept.inq)} ליום` : '—'}${dH(deptH.inq)}</td></tr>`;
+  // סה״כ לנבחרים לשעה
+  const selH = L.deptPerHour(new Map([...hourly].filter(([id]) => !sel.size || sel.has(id))));
   const foot = sel.size
-    ? `<tr><th>סה״כ לנבחרים</th><td></td><td>${cell(sumOf(shown, 'reports'), selTot.rep, dept.rep)}</td><td>${cell(sumOf(shown, 'inquiries'), selTot.inq, dept.inq)}</td></tr>${deptRow}`
+    ? `<tr><th>סה״כ לנבחרים</th><td></td><td>${cell(sumOf(shown, 'reports'), selTot.rep, dept.rep, selH.rep, deptH.rep)}</td><td>${cell(sumOf(shown, 'inquiries'), selTot.inq, dept.inq, selH.inq, deptH.inq)}</td></tr>${deptRow}`
     : `<tr><th>סה״כ</th><td>${nd}</td><td><b>${fmt(totRep)}</b></td><td><b>${fmt(totInq)}</b></td></tr>${deptRow}`;
 
   /* ---- בחירת עובדים ---- */
@@ -881,7 +952,7 @@ function progressView() {
     for (const [day] of data.tasks || []) if (!firstOut || day < firstOut) firstOut = day;
     const tr = L.employeeTrend(data, S.offices, from && firstOut && from > firstOut ? from : firstOut, until, [...sel]);
     if (tr && tr.buckets.length) {
-      const B = tr.buckets;
+      const B = tr.buckets.map(b => { const h = L.employeeHourly(data, S.hours, L.addDaysStr(b.from, -1), b.until); return { ...b, hourly: h, deptH: L.deptPerHour(h) }; });
       const colHead = b => `${tr.unit === 'week' ? `שבוע ${shortDay(b.key)}` : L.monthLabel(b.key.slice(0, 7), true)}${b.partial ? '<span class="muted">*</span>' : ''}`;
       const arrowCell = (vals, i, extra = '') => {
         const v = vals[i];
@@ -897,9 +968,9 @@ function progressView() {
         const k = tot.inq > tot.rep ? 'inq' : 'rep';
         kinds.add(k);
         const vals = B.map(b => { const r = b.by.get(id); return r ? (k === 'rep' ? r.repPerDay : r.inqPerDay) : null; });
-        return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)} <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i, (() => { const r = b.by.get(id); const n = r ? (k === 'rep' ? r.repDays : r.inqDays) : 0; return n ? `<div class="muted small">${n} ימים</div>` : ''; })())).join('')}</tr>`;
+        return `<tr><th>${esc(empName.get(id) || 'עובד ' + id)} <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i, (() => { const r = b.by.get(id); const n = r ? (k === 'rep' ? r.repDays : r.inqDays) : 0; const ph = b.hourly.get(id)?.[k === 'rep' ? 'repPerHour' : 'inqPerHour']; return (ph != null ? `<div class="per hr">⏱ ${fmt2(ph)} לשעה</div>` : '') + (n ? `<div class="muted small">${n} ימים</div>` : ''); })())).join('')}</tr>`;
       }).join('');
-      const deptRows = [...kinds].map(k => { const vals = B.map(b => b.dept[k]); return `<tr class="dept-row"><th>ממוצע המחלקה <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i)).join('')}</tr>`; }).join('');
+      const deptRows = [...kinds].map(k => { const vals = B.map(b => b.dept[k]); return `<tr class="dept-row"><th>ממוצע המחלקה <span class="muted small">${k === 'rep' ? 'דוחות' : 'פניות'}</span></th>${B.map((b, i) => arrowCell(vals, i, b.deptH[k] != null ? `<div class="per hr">⏱ ${fmt2(b.deptH[k])} לשעה</div>` : '')).join('')}</tr>`; }).join('');
       trendSection = `<h3 class="sub-h">מגמה לאורך זמן <span class="muted small">(ממוצע ליום, לפי ${tr.unit === 'week' ? 'שבוע' : 'חודש'})</span></h3>
         <div class="team-table-wrap"><table class="mb-table trend-table"><thead><tr><th>עובד</th>${B.map(b => `<th>${colHead(b)}</th>`).join('')}</tr></thead><tbody>${rows}${deptRows}</tbody></table></div>
         ${B.some(b => b.partial) ? '<div class="muted small">* חלק מהשבוע/החודש בלבד (קצה התקופה).</div>' : ''}`;
@@ -961,14 +1032,15 @@ function progressView() {
   <div class="muted small">${from ? `מ-${L.dayLabel(from)}` : 'כל הנתונים'} עד ${until === today ? 'היום' : L.dayLabel(until)}${outUntil && outUntil < until ? ` · תפוקה נטענה עד ${L.dayLabel(outUntil)}` : ''}</div>
   ${coverage}
   ${tiles}
-  <h3 class="sub-h">מה עשו העובדים</h3>
+  <div class="sub-h-row"><h3 class="sub-h">מה עשו העובדים</h3>${data ? `<button class="btn sm" data-act="hours-open">⏱ שעות עבודה</button>` : ''}</div>
+  ${data && !anyHours ? '<div class="muted small">כדי לראות ממוצע לשעה: „⏱ שעות עבודה" ומזינים כמה שעות כל עובד עבד בפועל בחודש.</div>' : ''}
   ${picker}
   ${empSection}
   ${trendSection}
   <h3 class="sub-h">המשרדים לאורך זמן</h3>
   ${offSection}
   <div class="muted small how">
-    <p><b>עובדים</b>: מהתפוקה שנטענה (קובץ »ייצוא לתכנון« או אקסל התפוקה). „ליום" = ממוצע בימים שבהם העובד עשה את סוג העבודה הזה. „מהממוצע" = מול ממוצע המחלקה ליום באותה תקופה. לחיצה על עובד: פירוט לפי משרד ולפי שבוע. <b>מגמה</b>: מופיעה כשמסמנים עובדים; לכל עובד הסוג שהוא עושה בעיקר (דוחות או פניות), ▲/▼ = שינוי מהשבוע/החודש הקודם.</p>
+    <p><b>עובדים</b>: מהתפוקה שנטענה (קובץ »ייצוא לתכנון« או אקסל התפוקה). „ליום" = ממוצע בימים שבהם העובד עשה את סוג העבודה הזה. <b>⏱ לשעה</b>: לפי שעות העבודה בפועל שהוזנו לחודש; השעות של החודש מתחלקות בין ימי העבודה של העובד, ויום עם דוחות ופניות מתחלק חצי-חצי. חודש בלי שעות לא נכנס לחישוב לשעה. „מהממוצע" = מול ממוצע המחלקה ליום באותה תקופה. לחיצה על עובד: פירוט לפי משרד ולפי שבוע. <b>מגמה</b>: מופיעה כשמסמנים עובדים; לכל עובד הסוג שהוא עושה בעיקר (דוחות או פניות), ▲/▼ = שינוי מהשבוע/החודש הקודם.</p>
     <p><b>המתנה ממוצעת</b>: כמה זמן בממוצע מחכה דוח שעוד לא טופל, לפי חודשי הכניסה בעדכון העומס האחרון. החץ = השינוי מתחילת התקופה (▲ אדום = מחכים יותר זמן). לחיצה על משרד: כל העדכונים בתקופה.</p>
     <p><b>טופלו</b> במשרד: לפי התפוקה שנטענה. <span class="est">≈</span> = אין תפוקה לתקופה, הערכה מינימלית מירידת המלאי.</p>
   </div>`;
@@ -1344,6 +1416,7 @@ async function onAct(act, el) {
     case 'prog-month': S.progPer = { mode: 'month', ym: el.dataset.ym }; render(); break;
     case 'prog-range': { const r = L.periodRange(S.progPer); S.progPer = { mode: 'range', from: r.from || '', to: r.until }; render(); break; }
     case 'prog-emp': { const id = el.dataset.id; S.progEmps.has(id) ? S.progEmps.delete(id) : S.progEmps.add(id); S.progQ = ''; pref('prog_emps', JSON.stringify([...S.progEmps])); render(); break; }
+    case 'hours-open': hoursDialog(); break;
     case 'prog-emp-clear': S.progEmps.clear(); pref('prog_emps', '[]'); render(); break;
     case 'prog-toggle': { const k = el.dataset.key; S.progOpen.has(k) ? S.progOpen.delete(k) : S.progOpen.add(k); render(); break; }
     case 'hist-toggle': { const k = el.dataset.key; S.openHist.has(k) ? S.openHist.delete(k) : S.openHist.add(k); render(); break; }
