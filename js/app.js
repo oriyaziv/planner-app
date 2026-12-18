@@ -4,9 +4,10 @@ import * as X from './export.js';
 import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
+import * as BX from './backlog-xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.13';
+const APP_VERSION = '0.9.14';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -454,6 +455,7 @@ function entryForm({ inline = false } = {}) {
     ${S.draftRestored ? `<div class="banner warn">חזרת לטיוטה שלא נשמרה מ-${esc(timeLabel(S.draftRestored))}. <button class="btn sm ghost" data-act="draft-drop">מחיקת הטיוטה</button></div>` : ''}
     <div class="entry-top">
       <label>תאריך הצילום <input type="date" id="entry-date" value="${S.draft.date}" max="${L.todayStr()}"></label>
+      <button class="btn sm" data-act="entry-xlsx" title="טבלה מסוכמת: משרד × חודש כניסה → מספר דוחות">📄 מילוי מאקסל</button>
       ${inline ? '' : legend()}
     </div>
     <div id="entry-table">${entryTable()}</div>
@@ -1332,6 +1334,63 @@ async function importSite(d, fileName) {
   };
 }
 
+/** עדכון עומס מקובץ אקסל: תצוגה מקדימה, ואז מילוי טופס העדכון (השמירה כרגיל, אחרי בדיקה). */
+async function backlogFromXlsx() {
+  const f = await pickFile('.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  if (!f) return;
+  if (!S.draft) S.draft = startDraft();
+  const offs = activeOffices();
+  let tables;
+  try { tables = BX.parseBacklogSheets(await XL.readXlsx(await f.arrayBuffer()), offs, S.draft.date || L.todayStr(), XL.cellDay); }
+  catch (e) { console.warn(e); return toast('לא הצלחתי לקרוא את קובץ האקסל', 'err'); }
+  if (!tables.length) return toast('לא מצאתי טבלה של משרד × חודש. צריך שורת כותרת עם חודשים (למשל „נובמבר 2026", „11/2026" או „ישן יותר") ועמודה עם שמות המשרדים.', 'err');
+  const unclear = tables.filter(t => !t.kind).length > 1;
+  const sumItem = i => Object.values(i.months).reduce((a, b) => a + b, 0) + i.older;
+  const offOpts = sel => `<option value="">לא לטעון</option>${offs.map(o => `<option value="${esc(o.id)}" ${sel === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}<option value="inq" ${sel === 'inq' ? 'selected' : ''}>פניות</option>`;
+  const dlg = openDialog(`<h2>📄 עדכון עומס מאקסל</h2>
+    <p class="small">${esc(f.name)} · נמצאו ${tables.length} ${tables.length === 1 ? 'טבלה' : 'טבלאות'}</p>
+    <div class="dlg-scroll">${tables.map((t, ti) => `<section class="bx-table">
+      <div class="bx-head"><b>${esc(t.sheet)}</b> <span class="muted small">${t.months.length ? `${L.monthLabel(t.months[0], true)}–${L.monthLabel(t.months[t.months.length - 1], true)}` : ''}</span>
+        <label class="bx-kind ${!t.kind ? 'ask' : ''}">זה: <select data-tkind="${ti}">${!t.kind && unclear ? '<option value="">— לבחור —</option>' : ''}<option value="pool" ${t.kind === 'pool' || (!t.kind && !unclear) ? 'selected' : ''}>במאגר</option><option value="treat" ${t.kind === 'treat' ? 'selected' : ''}>בטיפול</option><option value="skip">לא לטעון</option></select></label>
+        <span class="muted small">${t.kind ? esc(t.why) : unclear ? 'לא ברור מהקובץ – צריך לבחור' : 'לא כתוב בקובץ, הנחתי „במאגר"'}</span></div>
+      <table class="mb-table"><thead><tr><th>בקובץ</th><th>משרד</th><th>סה״כ</th></tr></thead><tbody>${t.items.map((i, ii) => `<tr><th>${esc(i.label)}${i.rowKind ? ` <span class="tag">${i.rowKind === 'treat' ? 'בטיפול' : 'במאגר'}</span>` : ''}</th><td>${i.office ? esc(i.office === 'inq' ? 'פניות' : offs.find(o => o.id === i.office)?.name || '') : `<select data-imap="${ti}|${ii}">${offOpts('')}</select>`}</td><td>${fmt(sumItem(i))}</td></tr>`).join('')}</tbody></table>
+    </section>`).join('')}</div>
+    <p class="small muted">הקובץ ממלא את טופס העדכון (משרד שמופיע בקובץ מקבל את המספרים מהקובץ; משרד שלא מופיע נשאר כמו שהיה). בודקים ולוחצים „שמירה" כרגיל.</p>
+    <div class="btn-row end"><button class="btn primary" data-ok>מילוי הטופס</button><button class="btn ghost" data-cancel>ביטול</button></div>`, { wide: true });
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-ok]').onclick = () => {
+    const kinds = tables.map((t, ti) => dlg.querySelector(`[data-tkind="${ti}"]`).value);
+    if (kinds.some(k => !k)) return toast('צריך לבחור לכל טבלה אם היא „במאגר" או „בטיפול"', 'err');
+    for (const x of dlg.querySelectorAll('[data-imap]')) { const [ti, ii] = x.dataset.imap.split('|').map(Number); tables[ti].items[ii].office = x.value || null; }
+    const d = S.draft, B = d.olderYm;
+    let n = 0;
+    for (const [ti, t] of tables.entries()) {
+      if (kinds[ti] === 'skip') continue;
+      for (const i of t.items) {
+        if (!i.office) continue;
+        const f2 = (i.rowKind || kinds[ti]) === 'treat' ? 'treat' : 'cells';
+        if (i.office === 'inq' && f2 === 'treat') continue; // לפניות אין „בטיפול"
+        const k = i.office === 'inq' ? L.backlogKey('inquiries', null) : L.backlogKey('reports', i.office);
+        const src = {}; let old = i.older;
+        const row = {};
+        for (const [ym, v] of Object.entries(i.months)) { if (ym <= B) { old += v; src[ym] = (src[ym] || 0) + v; } else row[ym] = v; }
+        if (old) row[B] = old;
+        d[f2][k] = row;
+        d.olderSrc = d.olderSrc || { cells: {}, treat: {} };
+        d.olderSrc[f2] = d.olderSrc[f2] || {};
+        if (Object.keys(src).length && !i.older) d.olderSrc[f2][k] = src; else delete d.olderSrc[f2][k];
+        n++;
+      }
+    }
+    d.cum = null;
+    dlg.close();
+    S.entryOpen = true;
+    render();
+    storeDraft();
+    toast(n ? `מולאו ${n} שורות מהקובץ. בודקים ולוחצים „שמירה"` : 'לא מולא כלום', n ? 'ok' : 'err');
+  };
+}
+
 /** שמות מקוצרים מטבלת המעקב שהמשתמש התאים ידנית לעובד באתר (נשמר במכשיר). */
 const nameMap = () => { try { return JSON.parse(localStorage.getItem('planner.name_map') || '{}'); } catch { return {}; } };
 
@@ -1471,6 +1530,7 @@ async function onAct(act, el) {
       await logAct('backup_restore', id === 'before-restore' ? 'בוטל השחזור האחרון (חזרה למצב שלפניו)' : `שוחזר גיבוי אוטומטי מ-${L.dayLabel(id)}`);
       toast('הנתונים שוחזרו', 'ok'); render(); break;
     }
+    case 'entry-xlsx': backlogFromXlsx(); break;
     case 'entry-open': S.draft = startDraft(); S.entryOpen = true; render(); window.scrollTo(0, 0); break;
     case 'entry-close': case 'entry-reset': {
       const r = await askUnsaved();

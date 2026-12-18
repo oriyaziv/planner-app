@@ -405,3 +405,6 @@ tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .map-table th { text-align: start; padding: .2rem .4rem; font-weight: 600; }
 .map-table select { max-width: 12rem; }
 .upd { font-size: .72rem; font-weight: 400; color: var(--muted, #64748b); margin-top: .1rem; }
+.bx-table { margin: .6rem 0 1rem; }
+.bx-head { display: flex; flex-wrap: wrap; gap: .4rem .8rem; align-items: center; margin-bottom: .3rem; }
+.bx-kind.ask select { border-color: var(--orange); }
