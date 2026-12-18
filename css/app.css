@@ -281,7 +281,7 @@ table.th-table input { width: 5.5rem; }
 :root { --tmax: calc(100vh - 140px); }
 body.phone { --tmax: calc(100dvh - 210px); }
 body.phone .sheet { --tmax: calc(100dvh - 250px); }
-.entry-wrap, .team-table-wrap, .board-wrap { overflow: auto; max-height: var(--tmax); overscroll-behavior: contain; }
+.entry-wrap, .team-table-wrap, .board-wrap { overflow: auto; max-height: var(--tmax); overscroll-behavior-x: contain; overscroll-behavior-y: auto; }
 .team-table-wrap { border: 1px solid var(--border); border-radius: 12px; }
 table.team-table { border-collapse: separate; border-spacing: 0; }
 table.entry thead th, table.team-table thead th, table.board thead th { position: sticky; top: 0; z-index: 2; background: var(--card2); }
