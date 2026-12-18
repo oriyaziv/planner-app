@@ -238,3 +238,25 @@ export function mergeMonthRows(oldRows, newRows) {
   const ds = rows.map(t => t[0]);
   return { rows, reports: sum('reports'), inquiries: sum('inquiries'), first: ds[0] || null, last: ds[ds.length - 1] || null, days: new Set(ds).size };
 }
+
+/**
+ * שני קובצי »ייצוא לתכנון«: האתר מייצא רק 180 יום אחורה, אז ימי תפוקה ישנים יותר מהקובץ הקודם נשמרים.
+ * כל השאר (עובדים, משרדים, עבודה מתוכננת) מהקובץ החדש יותר. עובד/משרד שקיים רק בקובץ הישן נוסף כלא פעיל.
+ */
+export function mergeSiteHistory(a, b) {
+  if (!a?.tasks) return b;
+  const [older, newer] = (a.generated_at || '') <= (b.generated_at || '') ? [a, b] : [b, a];
+  const nf = newer.range?.from || '9999';
+  const keep = older.tasks.filter(t => t[0] < nf);
+  if (!keep.length) return newer;
+  const addMissing = (list, extra, map = x => x) => { const ids = new Set((list || []).map(x => String(x.id))); return [...(list || []), ...(extra || []).filter(x => !ids.has(String(x.id))).map(map)]; };
+  const from = [older.range?.from, keep[0][0]].filter(Boolean).sort()[0];
+  return {
+    ...newer,
+    tasks: [...keep, ...(newer.tasks || [])],
+    range: { ...newer.range, from: from < nf ? from : nf },
+    employees: addMissing(newer.employees, older.employees, e => ({ ...e, active: false })),
+    cities: addMissing(newer.cities, older.cities),
+    task_types: addMissing(newer.task_types, older.task_types),
+  };
+}

@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.9';
+const APP_VERSION = '0.9.10';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -1247,6 +1247,10 @@ async function importSite(d, fileName) {
   const x = SITE.describeSite(d);
   const sync = SITE.syncOffices(S.offices, d.cities || []);
   const older = S.site && (S.site.imported_at || '') > (d.generated_at || '');
+  const prevRaw = (await db.all('site_snapshot'))[0]?.data || null;
+  const merged = SITE.mergeSiteHistory(prevRaw, d);
+  const firstDay = t => (t || []).reduce((m, x) => (x[0] < m ? x[0] : m), '9999');
+  const gained = prevRaw && firstDay(merged.tasks) < firstDay(d.tasks) ? firstDay(merged.tasks) : null;
   const dlg = openDialog(`
     <h2>טעינת נתונים מהאתר</h2>
     <p class="small">${esc(fileName)}</p>
@@ -1256,13 +1260,14 @@ async function importSite(d, fileName) {
       <li>${x.cities} משרדים, ${x.topics} נושאי הדרכה${d.computers ? `, ${d.computers} מחשבים` : ''}</li>
       ${sync.added.length ? `<li class="add">משרדים חדשים: ${esc(sync.added.join(', '))}</li>` : ''}
     </ul>
-    ${older ? '<p class="banner warn">הקובץ הזה ישן יותר מהנתונים שכבר נטענו.</p>' : ''}
-    <p class="small muted">נתוני האתר הקודמים יוחלפו. העומס, התוכניות וההגדרות שלך לא משתנים.</p>
+    ${older ? '<p class="banner warn">הקובץ הזה ישן יותר מהנתונים שכבר נטענו: ממנו יילקחו רק ימי תפוקה ישנים שחסרים. שאר הנתונים נשארים מהקובץ החדש.</p>' : ''}
+    ${gained ? `<p class="small">✅ תפוקה תישמר מ-<b>${L.dayLabel(gained)}</b> (האתר מייצא רק 180 יום אחורה, והימים הישנים יותר נשמרים מהקובץ הקודם).</p>` : ''}
+    <p class="small muted">נתוני האתר מתעדכנים לפי הקובץ. ימי תפוקה ישנים שכבר נטענו לא נמחקים. העומס, התוכניות וההגדרות שלך לא משתנים.</p>
     <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
   dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
   dlg.querySelector('[data-ok]').onclick = async () => {
     for (const r of await db.all('site_snapshot')) await db.del('site_snapshot', r.id);
-    await db.put('site_snapshot', { id: 'site', imported_at: d.generated_at, data: d });
+    await db.put('site_snapshot', { id: 'site', imported_at: older ? S.site.imported_at : d.generated_at, data: merged });
     const now = db.nowIso();
     await db.putMany('offices', sync.records.map(r => ({ ...r, updated_at: now })));
     if (d.computers && d.computers !== S.settings.computers) await db.put('settings', { ...S.settings, computers: d.computers });
