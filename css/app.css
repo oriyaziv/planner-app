@@ -385,3 +385,5 @@ table.entry th.m small.from { display: block; font-size: .65rem; font-weight: 40
 .act-list details summary { cursor: pointer; color: var(--muted); font-size: .8rem; }
 .act-det { margin: .2rem 0; padding-inline-start: 1.2rem; font-size: .85rem; }
 .act-delete > div:nth-child(2) { color: var(--red); }
+.out-cov { margin: .4rem 0; padding: .45rem .7rem; border-radius: 10px; background: var(--card2); border: 1px solid var(--border); font-size: .9rem; }
+.out-cov.warn { background: var(--orange-soft); border: 1px solid var(--orange); }

@@ -317,7 +317,7 @@ export function outputIndex(siteData, offices) {
     },
   };
 }
-function addDaysStr(s, n) { const d = parseDay(s); d.setDate(d.getDate() + n); return todayStr(d); }
+export function addDaysStr(s, n) { const d = parseDay(s); d.setDate(d.getDate() + n); return todayStr(d); }
 
 /**
  * מה עשה כל עובד בתקופה (since < day <= until), מנתוני התפוקה.

@@ -6,7 +6,7 @@ import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import { makePlanUI } from './plan-ui.js';
 
-const APP_VERSION = '0.9.3';
+const APP_VERSION = '0.9.4';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -827,6 +827,11 @@ function progressView() {
   const dayCount = new Set(); // ימים שבהם הייתה תפוקה כלשהי
   if (data) for (const [day] of data.tasks || []) if ((!since || day > since) && day <= today) dayCount.add(day);
   const nd = dayCount.size;
+  // מאיזה יום ועד איזה יום יש תפוקה בנתונים שנטענו
+  let outFirst = null, outLast = null;
+  if (data) for (const [day] of data.tasks || []) { if (day > today) continue; if (!outFirst || day < outFirst) outFirst = day; if (!outLast || day > outLast) outLast = day; }
+  const coverage = !data ? '' : !outFirst ? '<div class="out-cov warn">אין עדיין תפוקה בנתונים שנטענו.</div>'
+    : `<div class="out-cov ${since && since < L.addDaysStr(outFirst, -1) ? 'warn' : ''}">📅 יש תפוקה מ-<b>${L.dayLabel(outFirst)}</b> עד <b>${L.dayLabel(outLast)}</b>${since && since < L.addDaysStr(outFirst, -1) ? ' · התקופה שנבחרה מתחילה לפני כן, אז הסכומים חלקיים. לחודשים קודמים: טוענים את אקסל התפוקה בלשונית „עוד".' : ''}</div>`;
   const cell = (n, per) => n ? `<b>${fmt(n)}</b>${per != null ? `<div class="per">${fmt1(per)} ליום</div>` : ''}` : '<span class="muted">—</span>';
   const empRows = emps.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
@@ -891,6 +896,7 @@ function progressView() {
 
   return `${head}
   <div class="muted small">${since ? `מ-${L.dayLabel(since)}` : 'כל הנתונים'} עד היום${outUntil && outUntil < today ? ` · תפוקה נטענה עד ${L.dayLabel(outUntil)}` : ''}</div>
+  ${coverage}
   ${tiles}
   <h3 class="sub-h">מה עשו העובדים</h3>
   ${empSection}
