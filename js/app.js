@@ -9,8 +9,9 @@ import { writeXlsx } from './xlsx-write.js';
 import { buildOutputSheets } from './output-export.js';
 import { buildBacklogSheets } from './backlog-export.js';
 import { makePlanUI } from './plan-ui.js';
+import { makeTasksUI } from './tasks-ui.js';
 
-const APP_VERSION = '0.9.16';
+const APP_VERSION = '0.9.17';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -24,6 +25,7 @@ const DEFAULT_SETTINGS = {
   inquiry_people: 3,
 };
 const TABS = [
+  { id: 'tasks', label: 'משימות', icon: '✅' },
   { id: 'load', label: 'עומס', icon: '📊' },
   { id: 'done', label: 'היסטוריה', icon: '🕓' },
   { id: 'plan', label: 'תכנון', icon: '🗓' },
@@ -39,7 +41,8 @@ const S = {
   openCards: new Set(), activity: [], actShow: 30, openHist: new Set(), histAll: new Set(),
   hours: [], offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
   planId: localStorage.getItem('planner.plan') || null, planDay: null, folder: null, folderPerm: null, folderLast: null, snapshots: [],
-  tab: localStorage.getItem('planner.tab') || 'load',
+  tab: 'tasks', // האפליקציה תמיד נפתחת על המשימות
+  tasks: [], taskLogs: [], taskHist: false, taskHistDone: false,
   cumEntry: localStorage.getItem('planner.entry_cum') !== '0', // ברירת מחדל למשרד שלא נבחר לו אופן הזנה
   cumBy: (() => { try { return JSON.parse(localStorage.getItem('planner.entry_cum_by') || '{}'); } catch { return {}; } })(),
   layoutPref: localStorage.getItem('planner.layout') || 'auto',
@@ -84,6 +87,9 @@ async function loadAll() {
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
   S.activity = (await db.all('activity')).sort((a, b) => b.at.localeCompare(a.at));
   S.hours = (await db.all('emp_hours')).filter(x => !x.deleted && x.hours > 0);
+  S.tasks = await db.all('tasks');
+  S.taskLogs = await db.all('task_log');
+  S.tasksVer = (S.tasksVer || 0) + 1;
 }
 
 /* ---------- עזרי ממשק ---------- */
@@ -651,6 +657,7 @@ function comingSoon(title, stage, what) {
 }
 
 
+const TUI = makeTasksUI({ S, esc, fmt, db, render: () => render(), toast: (m, k) => toast(m, k), toastAction: (...a) => toastAction(...a), openDialog: (...a) => openDialog(...a), activeOffices: () => activeOffices(), officeName: id => S.offices.find(o => String(o.id) === String(id))?.name || 'משרד שנמחק' });
 const PUI = makePlanUI({ S, esc, fmt, db, th: () => th(), render: () => render(), toast: (m, k) => toast(m, k), shareOrDownload: (...a) => shareOrDownload(...a) });
 
 function exportPanel() {
@@ -1116,8 +1123,8 @@ function renderPhone(app) {
     if (w) w.scrollLeft = -w.scrollWidth;
     return;
   }
-  const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'load';
-  const body = tab === 'load' ? phoneLoad() : tab === 'done' ? `<section class="panel progress">${progressView()}</section>` : tab === 'more' ? moreView() : tab === 'team' ? teamView() : tab === 'plan' ? PUI.phonePlanView() : PUI.forecastView();
+  const tab = TABS.find(t => t.id === S.tab) ? S.tab : 'tasks';
+  const body = tab === 'tasks' ? `<section class="panel tasks-panel">${TUI.view()}</section>` : tab === 'load' ? phoneLoad() : tab === 'done' ? `<section class="panel progress">${progressView()}</section>` : tab === 'more' ? moreView() : tab === 'team' ? teamView() : tab === 'plan' ? PUI.phonePlanView() : PUI.forecastView();
   app.innerHTML = `
     <header class="phone-top"><h1>תכנון מחלקה</h1><div class="stats">${statusLine()}</div></header>
     <main class="phone-main">${body}</main>
@@ -1151,6 +1158,7 @@ function renderDesktop(app) {
   ${backupBanner()}${siteBanner()}
   ${isEmpty() ? `<div class="welcome-wrap">${welcome()}</div>` : ''}
   <main class="dgrid">
+    <section class="panel span3 tasks-panel">${TUI.view()}</section>
     <section class="panel span2 entry-panel">
       <div class="section-head"><h2>עומס: משרד × חודש כניסה</h2>${legend()}</div>
       ${entryForm({ inline: true })}
@@ -1535,6 +1543,7 @@ async function folderBackup(interactive) {
 }
 
 async function onAct(act, el) {
+  if (await TUI.onAct(act, el)) return;
   if (await PUI.onAct(act, el)) return;
   switch (act) {
     case 'folder-choose':
@@ -1722,6 +1731,7 @@ async function main() {
   const step = x => { window.__plannerStep = x; };
   step('load');
   await loadAll();
+  if (isEmpty() && !S.tasks.some(t => !t.deleted)) S.tab = 'load'; // אפליקציה חדשה: מסך הפתיחה
   step('bind');
   bindGlobal();
   PUI.bind();
