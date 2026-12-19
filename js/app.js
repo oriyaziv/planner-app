@@ -12,7 +12,7 @@ import { buildBacklogSheets } from './backlog-export.js';
 import { makePlanUI } from './plan-ui.js';
 import { makeTasksUI } from './tasks-ui.js';
 
-const APP_VERSION = '0.9.19';
+const APP_VERSION = '0.9.20';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -38,6 +38,8 @@ const TABS = [
 /* ---------- מצב ---------- */
 const S = {
   progPer: { mode: 'days', days: 30 }, progUnit: 'total', progOpen: new Set(), progQ: '',
+  // בחירות תצוגה (מיון/סינון) שנשמרות במכשיר
+  viewPrefs: (() => { try { return JSON.parse(localStorage.getItem('planner.view_prefs')) || {}; } catch { return {}; } })(),
   empSort: (() => { try { return JSON.parse(localStorage.getItem('planner.emp_sort')) || { k: 'units', dir: 'desc' }; } catch { return { k: 'units', dir: 'desc' }; } })(),
   progEmps: new Set((() => { try { return JSON.parse(localStorage.getItem('planner.prog_emps') || '[]').map(String); } catch { return []; } })()),
   openCards: new Set(), activity: [], actShow: 30, openHist: new Set(), histAll: new Set(),
@@ -260,6 +262,27 @@ function historyBlock(r) {
 }
 const cardKey = r => r.kind === 'inquiries' ? 'inquiries' : r.office.id;
 
+/* ---------- מיון וסינון (בחירה נשמרת במכשיר) ---------- */
+const vpref = (k, d) => S.viewPrefs[k] ?? d;
+function setPref(k, v) { if (v === '' || v == null) delete S.viewPrefs[k]; else S.viewPrefs[k] = v; localStorage.setItem('planner.view_prefs', JSON.stringify(S.viewPrefs)); }
+/** סרגל מיון: רשימה + כפתור כיוון. opts: [[key, label]]. */
+function sortBarOf(key, opts, def, label = 'מיון') {
+  const k = vpref(key + 'K', def), isName = k === 'name', dir = vpref(key + 'Dir', isName ? 'asc' : 'desc');
+  return `<div class="sort-bar"><label>${label}: <select data-pref="${key}K" aria-label="${label}">${opts.map(([v, l]) => `<option value="${v}" ${k === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    ${k === def && def === 'prio' ? '' : `<button class="btn sm" data-act="pref-flip" data-key="${key}Dir" title="הפיכת סדר המיון">${isName ? (dir === 'desc' ? 'א ← ת' : 'ת ← א') : dir === 'desc' ? '⬇ מהגבוה לנמוך' : '⬆ מהנמוך לגבוה'}</button>`}</div>`;
+}
+/** ממיין לפי ערך מספרי (חסר = בסוף) או לפי שם. */
+function sortBy(list, k, dir, get, nameOf = x => x.name) {
+  return [...list].sort((a, b) => {
+    if (k === 'name') return (dir === 'asc' ? 1 : -1) * nameOf(a).localeCompare(nameOf(b), 'he', { numeric: true });
+    const x = get(a, k), y = get(b, k);
+    if (x == null && y == null) return 0;
+    if (x == null) return 1; if (y == null) return -1;
+    return dir === 'asc' ? x - y : y - x;
+  });
+}
+const LOAD_SORTS = [['prio', 'דחיפות (ברירת מחדל)'], ['total', 'ממתינים'], ['pool', 'במאגר'], ['treat', 'בטיפול'], ['oldestAge', 'הישן ביותר'], ['overOrange', 'ישנים'], ['overRed', 'ישנים מאוד'], ['delta', 'שינוי מהעדכון הקודם'], ['name', 'שם המשרד']];
+
 /** שורות העומס: הפניות לחוד, והמשרדים מדורגים לפי דחיפות (במצב „לפי הנתונים": ותיקים + המתנה מול שאר המשרדים + מגמה). */
 function rankedRows() {
   const t = th();
@@ -271,6 +294,12 @@ function rankedRows() {
     for (const r of offs) r.urg = L.officeUrgency(r, t.deptAvg, g.get(L.backlogKey('reports', r.office.id)) || []);
     const ord = { red: 0, orange: 1, green: 2, none: 3 };
     offs.sort((a, b) => ord[a.urg.level] - ord[b.urg.level] || b.urg.score - a.urg.score || b.urg.avg - a.urg.avg);
+  }
+  offs.forEach((r, i) => { r.rank = i + 1; }); // המקום בדירוג הדחיפות נשאר גם כשממיינים אחרת
+  const k = vpref('loadK', 'prio');
+  if (k !== 'prio') {
+    const sorted = sortBy(offs, k, vpref('loadDir', 'desc'), (r, f) => !r.cur ? null : f === 'oldestAge' ? (r.oldestMonth ? r.oldestAge : null) : r[f]);
+    offs.splice(0, offs.length, ...sorted);
   }
   return { offs, inq, any: rows.some(r => r.cur) };
 }
@@ -646,7 +675,8 @@ function phoneLoad() {
     <button class="btn primary huge" data-act="entry-open">✏️ עדכון עומס</button>
     ${any && inq ? `<div class="section-head"><h2>פניות</h2><span class="muted small">קטגוריה נפרדת, עם סף משלה</span></div><div class="cards">${loadCard(inq, 0)}</div>` : ''}
     ${any ? `<div class="section-head"><h2>משרדים: במה לטפל קודם</h2>${legend()}</div>` : `<div class="empty-state"><p>עוד לא הוזן עומס.</p><p class="muted">לוחצים על „עדכון עומס" ומזינים לכל משרד כמה דוחות במאגר וכמה בטיפול מכל חודש כניסה.</p></div>`}
-    <div class="cards">${any ? offs.map((r, i) => loadCard(r, i + 1)).join('') : ''}</div>`;
+    ${any && offs.length > 1 ? sortBarOf('load', LOAD_SORTS, 'prio') : ''}
+    <div class="cards">${any ? offs.map(r => loadCard(r, r.rank)).join('') : ''}</div>`;
 }
 
 function phoneEntry() {
@@ -744,10 +774,26 @@ function siteSummary() {
 function teamView({ wide = false } = {}) {
   if (!S.siteIx) return comingSoon('צוות', 2, 'טוענים את קובץ »ייצוא לתכנון« מאתר הנוכחות, ואז רואים כאן לכל עובד מה הוא יודע, באילו משרדים הוא עובד, כמה הוא מוציא ביום ומתי הוא עובד בשבועיים הקרובים.');
   const q = S.teamQuery.trim();
-  const cards = S.site.data.employees.filter(e => e.active && (!q || e.name.includes(q)))
-    .sort((a, b) => a.name.localeCompare(b.name, 'he', { numeric: true }))
-    .map(e => SITE.employeeCard(S.siteIx, e, S.offices));
   const M = PUI.modelOrNull();
+  const allCards = S.site.data.employees.filter(e => e.active).map(e => SITE.employeeCard(S.siteIx, e, S.offices));
+  // סינון: קבוצה, משרד, מסלול
+  const fG = vpref('teamGroup', ''), fO = vpref('teamOff', ''), fT = vpref('teamTrack', '');
+  const groupsAll = [...new Set(allCards.flatMap(c => c.groups))].sort((a, b) => a.localeCompare(b, 'he'));
+  const officesAll = [...new Set(allCards.flatMap(c => c.cities.map(x => x.name)))].sort((a, b) => a.localeCompare(b, 'he'));
+  const trackOf = c => M?.empById.get(c.id)?.track || null;
+  const filtered = allCards.filter(c => (!q || c.name.includes(q)) && (!fG || (fG === '-' ? !c.groups.length : c.groups.includes(fG))) && (!fO || c.cities.some(x => x.name === fO)) && (!fT || trackOf(c) === fT));
+  // מיון
+  const rate = (c, kind) => { const o = c.outputs.filter(x => x.kind === kind); const d = o.reduce((a, x) => a + x.days, 0); return d ? o.reduce((a, x) => a + x.avg * x.days, 0) / d : null; };
+  const TEAM_SORTS = [['name', 'שם'], ['rep', 'דוחות ליום'], ['inq', 'פניות ליום'], ['upcoming', 'ימי עבודה ב-14 יום'], ['arrival', 'אחוז הגעה'], ['topics', 'כמה נושאים יודע']];
+  const tk = vpref('teamK', 'name');
+  const cards = sortBy(filtered, tk, vpref('teamDir', tk === 'name' ? 'asc' : 'desc'), (c, k) => k === 'rep' ? rate(c, 'reports') : k === 'inq' ? rate(c, 'inquiries') : k === 'upcoming' ? c.upcoming.length : k === 'arrival' ? (c.arrival ? c.arrival.rate : null) : k === 'topics' ? c.topics.length : null);
+  const nFilt = [fG, fO, fT].filter(Boolean).length;
+  const filterBar = `<div class="sort-bar filter-bar">
+    ${groupsAll.length ? `<label>קבוצה: <select data-pref="teamGroup"><option value="">הכול</option>${groupsAll.map(g => `<option ${fG === g ? 'selected' : ''}>${esc(g)}</option>`).join('')}<option value="-" ${fG === '-' ? 'selected' : ''}>בלי קבוצה</option></select></label>` : ''}
+    ${officesAll.length ? `<label>משרד: <select data-pref="teamOff"><option value="">הכול</option>${officesAll.map(o => `<option ${fO === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select></label>` : ''}
+    ${M ? `<label>מסלול: <select data-pref="teamTrack"><option value="">הכול</option><option value="reports" ${fT === 'reports' ? 'selected' : ''}>דוחות</option><option value="inquiries" ${fT === 'inquiries' ? 'selected' : ''}>פניות</option></select></label>` : ''}
+    ${nFilt ? `<button class="btn sm ghost" data-act="team-filt-clear">✕ ניקוי סינון</button>` : ''}</div>
+    ${sortBarOf('team', TEAM_SORTS, 'name')}`;
   const trackSel = c => {
     const e = M?.empById.get(c.id);
     if (!e) return '';
@@ -769,7 +815,7 @@ function teamView({ wide = false } = {}) {
     <p class="muted small">אמור להתאים לקובץ התפוקה החודשי של האתר (output_חודש.xlsx). חודש שחסר כאן — אפשר לטעון את קובץ האקסל שלו ב„⬆ שחזור / טעינה".</p>
     <div class="team-table-wrap"><table class="team-table"><thead><tr><th>חודש</th><th>שורות</th><th>דוחות</th><th>פניות</th></tr></thead>
     <tbody>${byMonth.map(x => `<tr><th>${L.monthLabel(x.ym)}${S.outputs.some(o => o.id === x.ym) ? ' <span class="tag">מאקסל</span>' : ''}</th><td>${fmt(x.rows)}</td><td>${fmt(x.reports)}</td><td>${fmt(x.inquiries)}</td></tr>`).join('')}</tbody></table></div></details>`;
-  const search = `${outTable}<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
+  const search = `${outTable}${filterBar}<div class="team-search"><input type="search" id="team-q" placeholder="חיפוש עובד" value="${esc(q)}"><span class="muted small">${cards.length}${cards.length !== allCards.length ? ` מתוך ${allCards.length}` : ''} עובדים · <span class="chip-s pro">שולט</span> <span class="chip-s">עבר הדרכה</span></span></div>`;
   if (wide) return `
     <div class="section-head"><h2>צוות וידע</h2></div>${search}
     <p class="muted small">מסלול: על מה העובד עובד כברירת מחדל. „אוטומטי" = לפי מה שעשה ברוב הימים בחודשיים האחרונים. בתוך מסלול הדוחות, ההצעה היומית בוחרת בין שני המשרדים שלו מהאתר.</p>
@@ -1168,8 +1214,10 @@ function renderDesktop(app) {
   document.body.className = 'desktop';
   const { offs, inq, any } = rankedRows();
   const auto = th().auto;
+  const lk = vpref('loadK', 'prio'), ld = vpref('loadDir', 'desc');
+  const lth = (k, label, title = '') => `<th class="sortable ${lk === k ? 'sorted' : ''}" data-act="pref-sort" data-key="load" data-k="${k}" title="${title || 'מיון לפי ' + label}">${label}${lk === k && k !== 'prio' ? (ld === 'desc' ? ' ▼' : ' ▲') : ''}</th>`;
   const prow = (r, i) => `<tr class="lvl-${rowLevel(r)} ${r.kind === 'inquiries' ? 'inq-row' : ''}">
-          <td>${r.kind === 'inquiries' ? '' : i + 1}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button>${lastUpdated(r)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
+          <td>${r.kind === 'inquiries' ? '' : r.rank}</td><th><button class="linkbtn" data-act="card-toggle" data-key="${esc(cardKey(r))}" aria-expanded="${S.openCards.has(cardKey(r))}"><span class="nm">${esc(r.name)}</span> <span class="muted">${S.openCards.has(cardKey(r)) ? '▴' : '▾'}</span></button>${lastUpdated(r)}</th><td>${r.cur ? fmt(r.total) : '—'}</td><td class="muted nowrap">${r.cur && r.kind === 'reports' ? `${fmt(r.pool)} / ${fmt(r.treat)}` : ''}</td><td>${deltaChip(r)}</td>
           <td class="lvl-text nowrap" title="${r.oldestMonth ? L.monthLabel(r.oldestMonth) : ''}">${r.oldestMonth ? `${r.oldestAge} יום` : '—'}</td>
           <td title="מעל ${r.th.orange} יום">${r.cur ? fmt(r.overOrange) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.orange}</div>` : ''}</td><td title="מעל ${r.th.red} יום">${r.cur ? fmt(r.overRed) : ''}${r.th.own ? `<div class="muted small">מעל ${r.th.red}</div>` : ''}</td>
           <td title="${r.urg ? esc(r.urg.reasons.join(' · ')) : ''}">${r.urg ? `${urgBadge(r)}${r.urg.trend != null && Math.abs(r.urg.trend) >= 1 ? `<div class="small ${r.urg.trend > 0 ? 'bad' : 'good'}">${r.urg.trend > 0 ? '▲' : '▼'} ${Math.abs(Math.round(r.urg.trend))} יום/שבוע</div>` : ''}` : `<b>${r.score ? fmt(r.score) : ''}</b>`}</td></tr>
@@ -1196,8 +1244,8 @@ function renderDesktop(app) {
     </section>
     <section class="panel priority">
       <div class="section-head"><h2>במה לטפל קודם</h2></div>
-      ${any ? `<table class="prio">
-        <thead><tr><th>#</th><th>משרד</th><th>ממתינים</th><th title="במאגר / בטיפול">מאגר / טיפול</th><th>שינוי</th><th>הישן ביותר</th><th title="מעל הסף הכתום של המשרד">ישנים</th><th title="מעל הסף האדום של המשרד">ישנים מאוד</th><th>${auto ? 'דחיפות' : 'עדיפות'}</th></tr></thead>
+      ${any ? `${sortBarOf('load', LOAD_SORTS, 'prio')}<table class="prio">
+        <thead><tr>${lth('prio', '#')}${lth('name', 'משרד')}${lth('total', 'ממתינים')}<th title="במאגר / בטיפול">מאגר / טיפול</th>${lth('delta', 'שינוי')}${lth('oldestAge', 'הישן ביותר')}${lth('overOrange', 'ישנים', 'מעל הסף הכתום של המשרד')}${lth('overRed', 'ישנים מאוד', 'מעל הסף האדום של המשרד')}${lth('prio', auto ? 'דחיפות' : 'עדיפות')}</tr></thead>
         ${inq ? `<tbody class="inq-body"><tr class="grp"><td></td><th colspan="8">פניות</th></tr>${prow(inq, 0)}</tbody>` : ''}
         <tbody><tr class="grp"><td></td><th colspan="8">משרדים</th></tr>${offs.map(prow).join('')}</tbody></table>
         <p class="muted small">${auto ? `הדחיפות נקבעת לפי הנתונים: ותיקים מאוד = 20% הדוחות הוותיקים בכל המחלקה (מעל ${th().red} יום), ותיקים = מעל ${th().orange} יום; ההמתנה הממוצעת במשרד מול הממוצע במחלקה (${th().deptAvg} יום); והמגמה מהעדכונים האחרונים. מעבר עם העכבר על הדחיפות מראה למה. לפניות סף משלהן.` : `ישן = מעל הסף הכתום של כל משרד (ברירת מחדל ${th().orange} יום, ישן מאוד מעל ${th().red}; משרד עם סף משלו מראה אותו מתחת למספר). עדיפות = כמות הישנים × הגיל שלהם בחודשים.`}</p>`
@@ -1683,6 +1731,14 @@ async function onAct(act, el) {
     case 'hours-open': hoursDialog(); break;
     case 'out-xlsx': exportOutputXlsx(); break;
     case 'prog-emp-clear': S.progEmps.clear(); pref('prog_emps', '[]'); render(); break;
+    case 'team-filt-clear': ['teamGroup', 'teamOff', 'teamTrack'].forEach(k => setPref(k, '')); render(); break;
+    case 'pref-flip': { const kk = el.dataset.key, base = kk.slice(0, -3), def = vpref(base + 'K', base === 'team' ? 'name' : '') === 'name' ? 'asc' : 'desc'; setPref(kk, vpref(kk, def) === 'desc' ? 'asc' : 'desc'); render(); break; }
+    case 'pref-sort': {
+      const key = el.dataset.key, k = el.dataset.k;
+      if (vpref(key + 'K', '') === k) setPref(key + 'Dir', vpref(key + 'Dir', 'desc') === 'desc' ? 'asc' : 'desc');
+      else { setPref(key + 'K', k); setPref(key + 'Dir', k === 'name' ? 'asc' : 'desc'); }
+      render(); break;
+    }
     case 'emp-sort': {
       const k = el.dataset.k;
       S.empSort = S.empSort.k === k ? { k, dir: S.empSort.dir === 'desc' ? 'asc' : 'desc' } : { k, dir: k === 'name' ? 'asc' : 'desc' };
@@ -1698,7 +1754,7 @@ async function onAct(act, el) {
       const k = el.dataset.k;
       // שגיאות בשורות של המשרד הזה נמחקות (החודש השגוי פשוט לא נשמר); הכמויות לפי חודש נשארות כמו שהן
       if (S.draft.cumErr) for (const e of [...S.draft.cumErr]) if (e.split('|').slice(1, 3).join('|') === k) S.draft.cumErr.delete(e);
-      S.cumBy[k] = !isCumRow(k); pref('entry_cum_by', JSON.stringify(S.cumBy));
+      S.cumBy[k] = !isCumRow(k); vpref('entry_cum_by', JSON.stringify(S.cumBy));
       syncCum();
       for (const f of ['cells', 'treat']) if (S.draft[f][k]) buildCumRow(f, k);
       redrawEntryTable(); break;
@@ -1741,8 +1797,8 @@ async function onAct(act, el) {
       S.settings = await db.put('settings', { ...S.settings, age_thresholds: { orange, red }, thresholds_by: by, urgency_mode: root.querySelector('input[name="set-urg"]:checked')?.value || 'auto', computers: n('#set-computers') || null, backup_reminder_days: n('#set-backup-days') || 1,
         daily_download: $('#set-daily-dl', root).checked, inquiry_mode: $('#set-inq-mode', root).value,
         inquiry_target_days: n('#set-inq-days') || 14, inquiry_people: Math.max(0, n('#set-inq-people') || 0) });
-      S.layoutPref = $('#set-layout', root).value; pref('layout', S.layoutPref);
-      S.themePref = $('#set-theme', root).value; pref('theme', S.themePref);
+      S.layoutPref = $('#set-layout', root).value; vpref('layout', S.layoutPref);
+      S.themePref = $('#set-theme', root).value; vpref('theme', S.themePref);
       await logAct('settings', 'ההגדרות נשמרו');
       toast('ההגדרות נשמרו', 'ok');
       const dlg = el.closest('dialog');
@@ -1804,7 +1860,7 @@ function bindGlobal() {
   document.addEventListener('click', e => {
     if (e.target.closest('dialog')) return; // לדיאלוגים יש מאזינים משלהם
     const tab = e.target.closest('[data-tab]');
-    if (tab) { S.tab = tab.dataset.tab; pref('tab', S.tab); render(); window.scrollTo(0, 0); return; }
+    if (tab) { S.tab = tab.dataset.tab; vpref('tab', S.tab); render(); window.scrollTo(0, 0); return; }
     const b = e.target.closest('[data-act]');
     if (b && !b.disabled) onAct(b.dataset.act, b);
   });
@@ -1818,6 +1874,8 @@ function bindGlobal() {
   });
   document.addEventListener('change', e => {
     const id = e.target.id;
+    const pk = e.target.dataset?.pref;
+    if (pk) { setPref(pk, e.target.value); if (pk.endsWith('K')) setPref(pk.slice(0, -1) + 'Dir', e.target.value === 'name' ? 'asc' : 'desc'); render(); return; }
     if (id === 'emp-sort-k') { const k = e.target.value; S.empSort = { k, dir: k === 'name' ? 'asc' : 'desc' }; localStorage.setItem('planner.emp_sort', JSON.stringify(S.empSort)); render(); return; }
     if (id !== 'prog-from' && id !== 'prog-to') return;
     S.progPer = { ...S.progPer, mode: 'range', [id === 'prog-from' ? 'from' : 'to']: e.target.value };

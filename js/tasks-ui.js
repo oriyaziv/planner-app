@@ -66,8 +66,28 @@ export function makeTasksUI(ctx) {
   }
 
   /* ---------- המסך ---------- */
+  /** סינון המשימות: משרד, סוג, דחיפות (הבחירה נשמרת במכשיר) */
+  function filterBar(live) {
+    const P = S.viewPrefs || {};
+    const offs = [...new Set(live.flatMap(t => t.offices || []))].map(String);
+    if (live.length < 4 && !P.taskOff && !P.taskType && !P.taskPrio) return '';
+    const o = (v, l, cur) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`;
+    const n = [P.taskOff, P.taskType, P.taskPrio].filter(Boolean).length;
+    return `<div class="sort-bar filter-bar t-filter">
+      ${offs.length ? `<label>משרד: <select data-pref="taskOff">${o('', 'הכול', P.taskOff || '')}${offs.map(id => o(id, esc(offName(id)), P.taskOff)).join('')}</select></label>` : ''}
+      <label>סוג: <select data-pref="taskType">${o('', 'הכול', P.taskType || '')}${o('check', 'סימון „בוצע"', P.taskType)}${o('qty', 'כמותיות', P.taskType)}${o('up', 'יותר זה טוב', P.taskType)}${o('down', 'צריך לרדת', P.taskType)}</select></label>
+      <label>דחיפות: <select data-pref="taskPrio">${o('', 'הכול', P.taskPrio || '')}${TK.PRIO.map(p => o(p.id, p.label, P.taskPrio)).join('')}</select></label>
+      ${n ? '<button class="btn sm ghost" data-act="task-filt-clear">✕ ניקוי סינון</button>' : ''}</div>`;
+  }
+  function passes(t) {
+    const P = S.viewPrefs || {};
+    if (P.taskOff && !(t.offices || []).map(String).includes(P.taskOff)) return false;
+    if (P.taskType && (P.taskType === 'qty' ? t.type === 'check' : t.type !== P.taskType)) return false;
+    if (P.taskPrio && t.prio !== P.taskPrio) return false;
+    return true;
+  }
   function listView() {
-    const all = liveTasks();
+    const live = liveTasks(), all = live.filter(passes);
     const open = TK.sortTasks(all.filter(t => !TK.isClosed(t, statusOf(t))), statusOf);
     const closed = all.filter(t => TK.isClosed(t, statusOf(t))).sort((a, b) => (statusOf(b).doneAt || '').localeCompare(statusOf(a).doneAt || ''));
     const wk = TK.doneCount(S.taskLogs, TK.periodStart({ repeat: 'week' }, today()));
@@ -78,7 +98,8 @@ export function makeTasksUI(ctx) {
     return `<div class="section-head"><h2>המשימות שלי</h2>
         <div class="btn-row"><button class="btn sm" data-act="task-hist">🕓 מה השלמתי</button><button class="btn sm primary" data-act="task-new">＋ משימה</button></div></div>
       ${wk ? `<div class="out-cov">✅ השבוע הושלמו <b>${wk}</b></div>` : ''}
-      ${groups || `<div class="empty-state"><p>עוד אין משימות. לוחצים „＋ משימה" ומוסיפים, למשל: אחד על אחד עם החדשות, הערכות עובדים, שחרור דוחות לפי משרד.</p></div>`}
+      ${filterBar(live)}${all.length !== live.length ? `<div class="muted small">מוצגות ${all.length} מתוך ${live.length} משימות</div>` : ''}
+      ${groups || (all.length !== live.length ? '<p class="muted">אין משימות שמתאימות לסינון.</p>' : '') || `<div class="empty-state"><p>עוד אין משימות. לוחצים „＋ משימה" ומוסיפים, למשל: אחד על אחד עם החדשות, הערכות עובדים, שחרור דוחות לפי משרד.</p></div>`}
       ${closed.length ? `<details class="t-closed"><summary>הושלמו (${closed.length})</summary>${closed.map(t => `<div class="t-closed-row"><span>✅ ${esc(t.title)}</span><span class="muted small">${when(statusOf(t).doneAt)}</span><button class="btn sm ghost" data-act="task-edit" data-id="${t.id}">✎</button></div>`).join('')}</details>` : ''}`;
   }
   function histView() {
@@ -187,6 +208,7 @@ export function makeTasksUI(ctx) {
     const where = office != null ? ` · ${offName(office)}` : '';
     switch (act) {
       case 'task-new': editDialog(null); break;
+      case 'task-filt-clear': ['taskOff', 'taskType', 'taskPrio'].forEach(k => delete S.viewPrefs[k]); localStorage.setItem('planner.view_prefs', JSON.stringify(S.viewPrefs)); ctx.render(); break;
       case 'task-edit': editDialog(t); break;
       case 'task-done': await addLog(t, { op: 'done', office }); break;
       case 'task-reopen': await addLog(t, { op: 'reopen', office }); break;
