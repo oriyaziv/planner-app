@@ -12,7 +12,7 @@ import { buildBacklogSheets } from './backlog-export.js';
 import { makePlanUI } from './plan-ui.js';
 import { makeTasksUI } from './tasks-ui.js';
 
-const APP_VERSION = '0.9.18';
+const APP_VERSION = '0.9.19';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -38,6 +38,7 @@ const TABS = [
 /* ---------- מצב ---------- */
 const S = {
   progPer: { mode: 'days', days: 30 }, progUnit: 'total', progOpen: new Set(), progQ: '',
+  empSort: (() => { try { return JSON.parse(localStorage.getItem('planner.emp_sort')) || { k: 'units', dir: 'desc' }; } catch { return { k: 'units', dir: 'desc' }; } })(),
   progEmps: new Set((() => { try { return JSON.parse(localStorage.getItem('planner.prog_emps') || '[]').map(String); } catch { return []; } })()),
   openCards: new Set(), activity: [], actShow: 30, openHist: new Set(), histAll: new Set(),
   hours: [], offices: [], backlog: [], settings: { ...DEFAULT_SETTINGS }, site: null, siteIx: null, prefs: [], outputs: [], plans: [], intake: [], teamQuery: '',
@@ -992,7 +993,25 @@ function progressView() {
   for (const h of S.hours) if (h.ym >= fromYm && h.ym <= toYm && (h.vacation > 0 || h.sick > 0)) { const a = absOf.get(String(h.emp)) || { vacation: 0, sick: 0 }; a.vacation += h.vacation || 0; a.sick += h.sick || 0; absOf.set(String(h.emp), a); }
   const hrsCell = e => { const o = hrsOf(e.emp), a = absOf.get(String(e.emp)); return `${o?.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}${a ? `<div class="per abs" title="שעות חופש ומחלה בחודשי התקופה (לידיעה)">${a.vacation ? `🏖 ${fmt(Math.round(a.vacation))}` : ''}${a.vacation && a.sick ? ' · ' : ''}${a.sick ? `🤒 ${fmt(Math.round(a.sick))}` : ''}</div>` : ''}`; };
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
-  const empRows = shown.map(e => {
+  // מיון העובדים לפי עמודה (ערך חסר תמיד בסוף)
+  const sortVal = {
+    units: e => e.units, perDay: e => e.perDay, perHour: e => hrsOf(e.emp)?.perHour, reports: e => e.reports, inquiries: e => e.inquiries,
+    days: e => e.days, hours: e => hrsOf(e.emp)?.hours || null, vacation: e => absOf.get(String(e.emp))?.vacation || null, sick: e => absOf.get(String(e.emp))?.sick || null,
+  };
+  const srt = S.empSort, sv = sortVal[srt.k];
+  const sortedEmps = [...shown].sort((a, b) => {
+    if (srt.k === 'name') return (srt.dir === 'asc' ? 1 : -1) * a.name.localeCompare(b.name, 'he', { numeric: true });
+    const x = sv?.(a), y = sv?.(b);
+    if (x == null && y == null) return a.name.localeCompare(b.name, 'he');
+    if (x == null) return 1; if (y == null) return -1;
+    return srt.dir === 'asc' ? x - y : y - x;
+  });
+  const SORTS = [['units', 'דוחות+פניות'], ['perDay', 'ממוצע ליום'], ...(anyHours ? [['perHour', 'ממוצע לשעה'], ['hours', 'שעות עבודה']] : []), ['reports', 'דוחות'], ['inquiries', 'פניות'], ['days', 'ימים'],
+    ...(absOf.size ? [['vacation', 'שעות חופש'], ['sick', 'שעות מחלה']] : []), ['name', 'שם (א-ב)']];
+  const sortBar = shown.length > 1 ? `<div class="sort-bar"><label>מיון: <select id="emp-sort-k" aria-label="מיון העובדים לפי">${SORTS.map(([k, l]) => `<option value="${k}" ${srt.k === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <button class="btn sm" data-act="emp-sort-dir" title="הפיכת סדר המיון">${srt.k === 'name' ? (srt.dir === 'asc' ? 'א ← ת' : 'ת ← א') : srt.dir === 'desc' ? '⬇ מהגבוה לנמוך' : '⬆ מהנמוך לגבוה'}</button></div>` : '';
+  const sth = (k, label, cls = '') => `<th class="${cls} sortable ${srt.k === k ? 'sorted' : ''}" data-act="emp-sort" data-k="${k}" title="מיון לפי ${label}">${label}${srt.k === k ? (srt.dir === 'desc' ? ' ▼' : ' ▲') : ''}</th>`;
+  const empRows = sortedEmps.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
     return `<tr class="hrow ${open ? 'open' : ''}" data-act="prog-toggle" data-key="${k}"><th>${esc(e.name)}${SITE.isFormer(e.emp) ? ' <span class="tag">לשעבר</span>' : ''} <span class="muted">${open ? '▴' : '▾'}</span></th><td>${e.days}${hrsCell(e)}</td><td class="rate">${cell(e.units, e.perDay, dept.all, hrsOf(e.emp)?.perHour, deptH.all)}</td><td>${cnt(e.reports)}</td><td>${cnt(e.inquiries)}</td></tr>
     ${open ? `<tr class="hdet"><td colspan="5">
@@ -1053,8 +1072,8 @@ function progressView() {
   const empSection = !data
     ? `<div class="empty-state"><p>אין עדיין נתוני תפוקה.</p><p class="muted">טוענים קובץ »ייצוא לתכנון« מאתר הנוכחות, או את אקסל התפוקה (בלשונית „עוד").</p></div>`
     : !emps.length && !missing.length ? `<p class="muted">אין תפוקה בתקופה הזו${outUntil ? ` (הנתונים שנטענו עד ${L.dayLabel(outUntil)})` : ''}.</p>`
-    : `<div class="team-table-wrap"><table class="mb-table emp-table">
-        <thead><tr><th>עובד</th><th>ימים</th><th class="rate">דוחות+פניות</th><th>דוחות</th><th>פניות</th></tr></thead>
+    : `${sortBar}<div class="team-table-wrap"><table class="mb-table emp-table">
+        <thead><tr>${sth('name', 'עובד')}${sth('days', 'ימים')}${sth('units', 'דוחות+פניות', 'rate')}${sth('reports', 'דוחות')}${sth('inquiries', 'פניות')}</tr></thead>
         <tbody>${empRows}</tbody>
         <tfoot>${foot}</tfoot>
       </table></div>`;
@@ -1664,6 +1683,12 @@ async function onAct(act, el) {
     case 'hours-open': hoursDialog(); break;
     case 'out-xlsx': exportOutputXlsx(); break;
     case 'prog-emp-clear': S.progEmps.clear(); pref('prog_emps', '[]'); render(); break;
+    case 'emp-sort': {
+      const k = el.dataset.k;
+      S.empSort = S.empSort.k === k ? { k, dir: S.empSort.dir === 'desc' ? 'asc' : 'desc' } : { k, dir: k === 'name' ? 'asc' : 'desc' };
+      localStorage.setItem('planner.emp_sort', JSON.stringify(S.empSort)); render(); break;
+    }
+    case 'emp-sort-dir': S.empSort = { ...S.empSort, dir: S.empSort.dir === 'desc' ? 'asc' : 'desc' }; localStorage.setItem('planner.emp_sort', JSON.stringify(S.empSort)); render(); break;
     case 'prog-toggle': { const k = el.dataset.key; S.progOpen.has(k) ? S.progOpen.delete(k) : S.progOpen.add(k); render(); break; }
     case 'hist-toggle': { const k = el.dataset.key; S.openHist.has(k) ? S.openHist.delete(k) : S.openHist.add(k); render(); break; }
     case 'hist-all': { const k = el.dataset.key; S.histAll.has(k) ? S.histAll.delete(k) : S.histAll.add(k); render(); break; }
@@ -1793,6 +1818,7 @@ function bindGlobal() {
   });
   document.addEventListener('change', e => {
     const id = e.target.id;
+    if (id === 'emp-sort-k') { const k = e.target.value; S.empSort = { k, dir: k === 'name' ? 'asc' : 'desc' }; localStorage.setItem('planner.emp_sort', JSON.stringify(S.empSort)); render(); return; }
     if (id !== 'prog-from' && id !== 'prog-to') return;
     S.progPer = { ...S.progPer, mode: 'range', [id === 'prog-from' ? 'from' : 'to']: e.target.value };
     render();

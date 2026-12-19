@@ -460,3 +460,7 @@ label.t-field > input[data-n] { margin-top: .4rem; width: 100%; font-size: 1.3re
 .per.abs { white-space: nowrap; }
 .hrs-table th .tag { display: block; width: fit-content; margin-top: .1rem; }
 .hrs-table th { white-space: normal; }
+.sort-bar { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .4rem 0; font-size: .85rem; }
+.sort-bar select { font: inherit; padding: .25rem .4rem; border-radius: 8px; }
+th.sortable { cursor: pointer; user-select: none; white-space: nowrap; }
+th.sortable.sorted { color: var(--primary); }
