@@ -399,7 +399,8 @@ tr.dept-row th, tr.dept-row td { background: var(--card2); font-style: italic; }
 .per.hr { color: var(--primary); }
 .warn-t { color: var(--orange); }
 .sub-h-row { display: flex; align-items: center; justify-content: space-between; gap: .5rem; flex-wrap: wrap; }
-.hrs-table input { width: 6.5rem; }
+.hrs-table input { width: 4.6rem; }
+.hrs-table th, .hrs-table td { padding: .3rem .35rem; }
 .emp-table .rate { background: color-mix(in srgb, var(--primary) 6%, transparent); }
 .map-table { margin-top: .4rem; border-collapse: collapse; }
 .map-table th { text-align: start; padding: .2rem .4rem; font-weight: 600; }
@@ -454,3 +455,8 @@ label.chip.on { background: var(--primary-soft); border-color: var(--primary); c
 .btn.danger { color: var(--red); }
 label.t-field > input[data-n] { margin-top: .4rem; width: 100%; font-size: 1.3rem; }
 .t-title .tag { white-space: nowrap; }
+.hrs-table tr.tot th, .hrs-table tr.tot td { border-top: 2px solid var(--line, #ccc); font-weight: 700; }
+.hrs-table td { white-space: nowrap; }
+.per.abs { white-space: nowrap; }
+.hrs-table th .tag { display: block; width: fit-content; margin-top: .1rem; }
+.hrs-table th { white-space: normal; }

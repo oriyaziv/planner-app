@@ -58,6 +58,7 @@ export function buildOutputSheets({ siteData, offices = [], hours = [], since = 
     return [m, { wh, u }];
   }));
   const anyHours = hrs.length > 0;
+  const allHrs = (hours || []).filter(h => !h.deleted && (h.hours > 0 || h.vacation > 0 || h.sick > 0) && want(h.emp));
 
   const head = (title, note, cols) => [[{ v: title, s: S.title }], [{ v: note, s: S.note }], [], cols.map(c => ({ v: c, s: S.head }))];
   const int = v => ({ v: v || null, s: S.int }), dec = v => ({ v: v == null ? null : v, s: S.dec });
@@ -124,12 +125,13 @@ export function buildOutputSheets({ siteData, offices = [], hours = [], since = 
   }
 
   /* 5. שעות */
-  if (anyHours) {
-    const inRange = hrs.filter(h => months.includes(h.ym)).sort((a, b) => a.ym.localeCompare(b.ym) || nameOf(a.emp).localeCompare(nameOf(b.emp), 'he'));
-    const cols = ['עובד', 'חודש', 'שעות'];
-    const rows = head('שעות עבודה', 'כפי שהוזנו באפליקציה', cols);
-    for (const h of inRange) rows.push([nameOf(h.emp), L.monthLabel(h.ym), int(Number(h.hours))]);
-    sheets.push({ name: 'שעות', rows, cols: [18, 16, 10], ...base, filter: filt(rows.length, 3) });
+  const inRangeH = allHrs.filter(h => months.includes(h.ym));
+  if (inRangeH.length) {
+    const inRange = inRangeH.sort((a, b) => a.ym.localeCompare(b.ym) || nameOf(a.emp).localeCompare(nameOf(b.emp), 'he'));
+    const cols = ['עובד', 'חודש', 'שעות בפועל', 'שעות חופש', 'שעות מחלה'];
+    const rows = head('שעות עבודה', 'כפי שהוזנו באפליקציה · חופש ומחלה לידיעה בלבד, לא נכנסים לחישוב לשעה', cols);
+    for (const h of inRange) rows.push([nameOf(h.emp), L.monthLabel(h.ym), int(Number(h.hours) || null), int(Number(h.vacation) || null), int(Number(h.sick) || null)]);
+    sheets.push({ name: 'שעות', rows, cols: [18, 16, 12, 12, 12], ...base, filter: filt(rows.length, 5) });
   }
 
   /* 6. פירוט יומי */

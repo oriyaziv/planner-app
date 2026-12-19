@@ -5,13 +5,14 @@ import * as SITE from './site.js';
 import * as AB from './autobackup.js';
 import * as XL from './xlsx.js';
 import * as BX from './backlog-xlsx.js';
+import * as HX from './hours-xlsx.js';
 import { writeXlsx } from './xlsx-write.js';
 import { buildOutputSheets } from './output-export.js';
 import { buildBacklogSheets } from './backlog-export.js';
 import { makePlanUI } from './plan-ui.js';
 import { makeTasksUI } from './tasks-ui.js';
 
-const APP_VERSION = '0.9.17';
+const APP_VERSION = '0.9.18';
 const DEFAULT_SETTINGS = {
   id: 'main',
   age_thresholds: { orange: 60, red: 90 },
@@ -86,7 +87,7 @@ async function loadAll() {
   S.prefs = (await db.all('emp_prefs')).filter(x => !x.deleted);
   S.intake = (await db.all('intake')).filter(x => !x.deleted);
   S.activity = (await db.all('activity')).sort((a, b) => b.at.localeCompare(a.at));
-  S.hours = (await db.all('emp_hours')).filter(x => !x.deleted && x.hours > 0);
+  S.hours = (await db.all('emp_hours')).filter(x => !x.deleted && (x.hours > 0 || x.vacation > 0 || x.sick > 0));
   S.tasks = await db.all('tasks');
   S.taskLogs = await db.all('task_log');
   S.tasksVer = (S.tasksVer || 0) + 1;
@@ -882,14 +883,15 @@ function hoursDialog() {
   const data = S.site?.data;
   if (!data) return toast('קודם טוענים נתוני תפוקה', 'err');
   const today = L.todayStr();
-  const months = [...new Set((data.tasks || []).map(t => t[0].slice(0, 7)))].filter(m => m <= today.slice(0, 7)).sort().reverse().slice(0, 12);
+  const months = [...new Set([...(data.tasks || []).map(t => t[0].slice(0, 7)), ...S.hours.map(h => h.ym)])].filter(m => m <= today.slice(0, 7)).sort().reverse().slice(0, 14);
   if (!months.length) return toast('אין עדיין חודשים עם תפוקה', 'err');
   let ym = months[0];
   const pend = new Map(); // emp|ym → הטקסט שהוקלד
   const emp = new Map(data.employees.map(e => [String(e.id), e]));
   const cur = (id, m) => S.hours.find(h => String(h.emp) === id && h.ym === m);
   const dlg = openDialog(`<h2>⏱ שעות עבודה בפועל</h2>
-    <p class="small muted">כמה שעות כל עובד עבד בפועל בחודש (לפי דוח הנוכחות). מזה מחושב הממוצע לשעה. עובד בלי נתון משאירים ריק.</p>
+    <p class="small muted">כמה שעות כל עובד עבד בפועל בחודש (לפי דוח הנוכחות). מזה מחושב הממוצע לשעה. עובד בלי נתון משאירים ריק. חופש ומחלה לידיעה בלבד.</p>
+    <div class="btn-row"><button class="btn sm" data-hx>📄 טעינת קובץ שעות מאקסל</button></div>
     <div class="hrs-body"></div>
     <div class="btn-row end"><button class="btn primary" data-ok>שמירה</button><button class="btn ghost" data-cancel>ביטול</button></div>`, { wide: true });
   const body = dlg.querySelector('.hrs-body');
@@ -902,8 +904,8 @@ function hoursDialog() {
     const filled = rows.filter(r => { const k = r.id + '|' + ym; const v = pend.has(k) ? pend.get(k) : cur(r.id, ym)?.hours; return v !== '' && v != null; }).length;
     body.innerHTML = `<div class="chips">${months.map(m => `<button class="chip ${m === ym ? 'on' : ''}" data-hym="${m}">${L.monthLabel(m, true)}${S.hours.some(h => h.ym === m) || [...pend.keys()].some(k => k.endsWith('|' + m)) ? ' ✓' : ''}</button>`).join('')}</div>
       <p class="small">${L.monthLabel(ym)} · הוזנו <b class="hrs-count">${filled}</b> מתוך ${rows.length} עובדים</p>
-      <div class="dlg-scroll"><table class="mb-table hrs-table"><thead><tr><th>עובד</th><th>ימי עבודה</th><th>שעות בחודש</th></tr></thead><tbody>
-      ${rows.map(r => { const k = r.id + '|' + ym; const v = pend.has(k) ? pend.get(k) : (cur(r.id, ym)?.hours ?? ''); return `<tr><th>${esc(r.name)}${r.former ? ' <span class="tag">לשעבר</span>' : ''}</th><td>${r.days || '—'}</td><td><input type="number" inputmode="decimal" min="0" max="400" step="0.5" data-k="${esc(k)}" value="${esc(String(v))}" placeholder="—" aria-label="שעות של ${esc(r.name)}"></td></tr>`; }).join('')}
+      <div class="dlg-scroll"><table class="mb-table hrs-table"><thead><tr><th>עובד</th><th>ימי עבודה</th><th>שעות בפועל</th><th>חופש</th><th>מחלה</th></tr></thead><tbody>
+      ${rows.map(r => { const k = r.id + '|' + ym; const c = cur(r.id, ym); const v = pend.has(k) ? pend.get(k) : (c?.hours || ''); const inf = x => x > 0 ? fmt(x) : '<span class="muted">—</span>'; return `<tr><th>${esc(r.name)}${r.former ? ' <span class="tag">לשעבר</span>' : ''}</th><td>${r.days || '—'}</td><td><input type="number" inputmode="decimal" min="0" max="400" step="0.5" data-k="${esc(k)}" value="${esc(String(v))}" placeholder="—" aria-label="שעות של ${esc(r.name)}"></td><td>${inf(c?.vacation)}</td><td>${inf(c?.sick)}</td></tr>`; }).join('')}
       </tbody></table></div>`;
   };
   draw();
@@ -916,6 +918,12 @@ function hoursDialog() {
   });
   body.addEventListener('click', e => { const b = e.target.closest('[data-hym]'); if (b) { ym = b.dataset.hym; draw(); } });
   dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-hx]').onclick = async () => {
+    const f = await pickFile('.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    if (!f) return;
+    dlg.close();
+    importHoursXlsx(f);
+  };
   dlg.querySelector('[data-ok]').onclick = async () => {
     const now = db.nowIso(), recs = [], details = [];
     for (const [k, v] of pend) {
@@ -923,8 +931,9 @@ function hoursDialog() {
       const old = cur(id, m);
       const n = v === '' ? null : Number(v);
       if (n != null && (!isFinite(n) || n < 0 || n > 400)) return toast(`מספר שעות לא תקין: ${v}`, 'err');
-      if ((old?.hours ?? null) === n) continue;
-      recs.push(n == null ? { id: k, emp: id, ym: m, hours: null, deleted: true, updated_at: now } : { id: k, emp: id, ym: m, hours: n, updated_at: now });
+      if ((old?.hours || null) === n) continue;
+      const keep = old && (old.vacation > 0 || old.sick > 0);
+      recs.push(n == null && !keep ? { id: k, emp: id, ym: m, hours: null, deleted: true, updated_at: now } : { ...(old || {}), id: k, emp: id, ym: m, hours: n, updated_at: now });
       details.push(`${emp.get(id)?.name || 'עובד ' + id}, ${L.monthLabel(m, true)}: ${n == null ? 'נמחק' : n + ' שעות'}${old ? ` (היה ${old.hours})` : ''}`);
     }
     if (!recs.length) { dlg.close(); return; }
@@ -978,7 +987,10 @@ function progressView() {
   const cell = (n, perDay, avg, perHour = null, avgH = null) => n ? `<b>${fmt(n)}</b>${perDay != null ? `<div class="per">${fmt1(perDay)} ליום</div>` : ''}${vs(perDay, avg)}${perHour != null ? `<div class="per hr">⏱ ${fmt2(perHour)} לשעה${vsH(perHour, avgH)}</div>` : ''}` : '<span class="muted">—</span>';
   const hrsOf = id => hourly.get(String(id));
   const cnt = n => n ? `<b>${fmt(n)}</b>` : '<span class="muted">—</span>';
-  const hrsCell = e => { const o = hrsOf(e.emp); if (!o) return ''; return `${o.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}`; };
+  const fromYm = since ? L.addDaysStr(since, 1).slice(0, 7) : '', toYm = until.slice(0, 7);
+  const absOf = new Map(); // עובד → {vacation, sick} בחודשי התקופה (לידיעה)
+  for (const h of S.hours) if (h.ym >= fromYm && h.ym <= toYm && (h.vacation > 0 || h.sick > 0)) { const a = absOf.get(String(h.emp)) || { vacation: 0, sick: 0 }; a.vacation += h.vacation || 0; a.sick += h.sick || 0; absOf.set(String(h.emp), a); }
+  const hrsCell = e => { const o = hrsOf(e.emp), a = absOf.get(String(e.emp)); return `${o?.hours ? `<div class="per">${fmt(Math.round(o.hours))} שעות</div>` : ''}${a ? `<div class="per abs" title="שעות חופש ומחלה בחודשי התקופה (לידיעה)">${a.vacation ? `🏖 ${fmt(Math.round(a.vacation))}` : ''}${a.vacation && a.sick ? ' · ' : ''}${a.sick ? `🤒 ${fmt(Math.round(a.sick))}` : ''}</div>` : ''}`; };
   const missing = [...sel].filter(id => !emps.some(e => String(e.emp) === id));
   const empRows = shown.map(e => {
     const k = 'e' + e.emp, open = S.progOpen.has(k);
@@ -1421,12 +1433,75 @@ async function backlogFromXlsx() {
 /** שמות מקוצרים מטבלת המעקב שהמשתמש התאים ידנית לעובד באתר (נשמר במכשיר). */
 const nameMap = () => { try { return JSON.parse(localStorage.getItem('planner.name_map') || '{}'); } catch { return {}; } };
 
+/** קובץ שעות (שורה לעובד, לכל חודש: בפועל | חופש | מחלה): תצוגה מקדימה, התאמת שמות ושמירה. */
+async function importHoursXlsx(f, sheets) {
+  const data = S.site?.data;
+  if (!data) return toast('קודם טוענים את קובץ »ייצוא לתכנון« מהאתר: ממנו האפליקציה יודעת מי העובדים', 'err');
+  let p;
+  try {
+    sheets = sheets || await XL.readXlsx(await f.arrayBuffer());
+    p = HX.parseHoursSheets(sheets, data.employees, nameMap(), HX.refDayFromName(f.name) || L.todayStr(), XL.cellDay);
+  } catch (e) { console.warn(e); return toast('לא הצלחתי לקרוא את קובץ האקסל', 'err'); }
+  if (!p || !p.months.length) return toast('לא זיהיתי קובץ שעות. המבנה הצפוי: שורה לכל עובד, שמות החודשים בשורה העליונה, ומתחת לכל חודש עמודות „בפועל", „חופש", „מחלה".', 'err');
+  const people = p.people.filter(x => x.by.size);
+  const sum = (x, f) => [...x.by.values()].reduce((a, v) => a + (v[f] || 0), 0);
+  const cur = (id, m) => S.hours.find(h => String(h.emp) === String(id) && h.ym === m);
+  const opts = [...data.employees].filter(e => !e.former).sort((a, b) => (b.active ? 1 : 0) - (a.active ? 1 : 0) || a.name.localeCompare(b.name, 'he'));
+  const sel = x => { const w = x.name.split(' ')[0]; const o = [...opts].sort((a, b) => (b.name.startsWith(w) ? 1 : 0) - (a.name.startsWith(w) ? 1 : 0)); return `<select data-map="${esc(x.name)}"><option value="">עובד לשעבר / לא באתר</option><option value="-" ${x.skip ? 'selected' : ''}>לא לטעון</option>${o.map(e => `<option value="${esc(String(e.id))}" ${x.mapped && x.emp === String(e.id) ? 'selected' : ''}>${esc(e.name)}${e.active ? '' : ' (לא פעיל)'}</option>`).join('')}</select>`; };
+  const unk = people.filter(x => !x.emp || x.mapped || x.skip);
+  const fr = p.months[0], to = p.months[p.months.length - 1];
+  const T = f => fmt(Math.round(people.reduce((a, x) => a + sum(x, f), 0)));
+  const dlg = openDialog(`<h2>📄 טעינת שעות מאקסל</h2>
+    <p class="small">${esc(f.name)} · גיליון „${esc(p.sheet)}" · <b>${L.monthLabel(fr)}${fr !== to ? ' – ' + L.monthLabel(to) : ''}</b> · ${people.length} עובדים</p>
+    <p class="small muted">שעות בפועל ← לחישוב דוחות ופניות לשעה. חופש ומחלה נשמרים לידיעה בלבד.</p>
+    ${unk.length ? `<div class="banner small"><div><b>שמות שלא זוהו באתר (${unk.length})</b>: בוחרים מי זה. „עובד לשעבר" שומר את השעות לפי השם שבקובץ (יתחברו לתפוקה של עובד לשעבר באותו שם). הבחירה נשמרת לקבצים הבאים.
+      <table class="map-table">${unk.map(x => `<tr><th>${esc(x.name)}</th><td>${sel(x)}</td></tr>`).join('')}</table></div></div>` : '<p class="small">✅ כל השמות זוהו כעובדים באתר.</p>'}
+    <div class="dlg-scroll"><table class="mb-table hrs-table"><thead><tr><th>עובד</th><th>חודשים</th><th>בפועל</th><th>חופש</th><th>מחלה</th></tr></thead><tbody>
+    ${people.map(x => `<tr><th>${esc(x.name)}${x.emp && !x.mapped ? (x.empName !== x.name ? `<div class="per">← ${esc(x.empName)}</div>` : '') : `<div class="per">${x.skip ? 'לא ייטען' : x.mapped ? '← ' + esc(x.empName) : 'לא באתר'}</div>`}</th><td>${x.by.size}</td><td><b>${fmt(Math.round(sum(x, 'hours')))}</b></td><td>${sum(x, 'vacation') ? fmt(Math.round(sum(x, 'vacation'))) : '—'}</td><td>${sum(x, 'sick') ? fmt(Math.round(sum(x, 'sick'))) : '—'}</td></tr>`).join('')}
+    <tr class="tot"><th>סה״כ</th><td></td><td><b>${T('hours')}</b></td><td>${T('vacation')}</td><td>${T('sick')}</td></tr>
+    </tbody></table></div>
+    <p class="small muted hx-old"></p>
+    <div class="btn-row end"><button class="btn primary" data-ok>טעינה</button><button class="btn ghost" data-cancel>ביטול</button></div>`);
+  const target = x => { const s = dlg.querySelector(`select[data-map="${CSS.escape(x.name)}"]`); if (!s) return x.emp; return s.value === '-' ? null : s.value || SITE.FORMER + x.name; };
+  const old = () => { let n = 0; for (const x of people) { const id = target(x); if (id) for (const m of x.by.keys()) if (cur(id, m)) n++; } return n; };
+  const showOld = () => { const n = old(); dlg.querySelector('.hx-old').textContent = n ? `${n === 1 ? 'לעובד אחד בחודש אחד' : `ל-${n} צירופים של עובד × חודש`} כבר יש שעות באפליקציה: הנתונים מהקובץ יחליפו אותן.` : ''; };
+  showOld();
+  dlg.addEventListener('change', showOld);
+  dlg.querySelector('[data-cancel]').onclick = () => dlg.close();
+  dlg.querySelector('[data-ok]').onclick = async () => {
+    const nm = nameMap();
+    for (const s of dlg.querySelectorAll('select[data-map]')) { if (s.value) nm[s.dataset.map] = s.value; else delete nm[s.dataset.map]; }
+    localStorage.setItem('planner.name_map', JSON.stringify(nm));
+    const now = db.nowIso(), recs = [];
+    let skipped = 0;
+    for (const x of people) {
+      const id = target(x);
+      if (!id) { skipped++; continue; }
+      for (const [m, v] of x.by) {
+        const o = cur(id, m);
+        const rec = { ...(o || {}), id: id + '|' + m, emp: id, ym: m, hours: v.hours ?? o?.hours ?? null, vacation: v.vacation ?? o?.vacation ?? 0, sick: v.sick ?? o?.sick ?? 0, deleted: false, updated_at: now };
+        if (!(rec.hours > 0 || rec.vacation > 0 || rec.sick > 0)) { if (o) recs.push({ ...o, deleted: true, updated_at: now }); continue; }
+        if (o && o.hours === rec.hours && (o.vacation || 0) === rec.vacation && (o.sick || 0) === rec.sick) continue;
+        recs.push(rec);
+      }
+    }
+    if (recs.length) await db.putMany('emp_hours', recs);
+    await loadAll();
+    dlg.close();
+    const months = `${L.monthLabel(fr, true)}${fr !== to ? '–' + L.monthLabel(to, true) : ''}`;
+    await logAct('hours', `נטען קובץ שעות (${f.name}): ${months}, ${people.length - skipped} עובדים`, { details: people.map(x => `${x.name}: ${fmt(Math.round(sum(x, 'hours')))} בפועל, ${fmt(Math.round(sum(x, 'vacation')))} חופש, ${fmt(Math.round(sum(x, 'sick')))} מחלה`) });
+    toast(recs.length ? `נשמרו שעות: ${recs.length} שורות (${months})` : 'אין שינוי: כל השעות כבר היו מעודכנות', 'ok');
+    render();
+  };
+}
+
 /** קובץ התפוקה החודשי של האתר (output_YYYY-MM.xlsx): תצוגה מקדימה ושמירה. */
 async function importOutputXlsx(f) {
   if (!S.site) return toast('קודם טוענים את קובץ »ייצוא לתכנון« מהאתר: ממנו האפליקציה יודעת מי העובדים והמשרדים', 'err');
   let parsed;
   try {
     const sheets = await XL.readXlsx(await f.arrayBuffer());
+    if (HX.looksLikeHours(sheets)) return importHoursXlsx(f, sheets);
     parsed = SITE.parseOutputSheets(sheets, S.site.data, XL.cellDay);
     if (!parsed || !parsed.months.length) parsed = SITE.parseGridSheets(sheets, S.site.data, XL.cellDay, nameMap()) || parsed;
   }
